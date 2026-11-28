@@ -1287,7 +1287,9 @@ int Editor::Box(const std::wstring& text, const std::wstring& title, UINT flags)
         util::TimingLog(("box: " + util::Utf8(title) + ": " + util::Utf8(text)).c_str());
         return (flags & 0xF) == MB_YESNO ? IDNO : IDOK;
     }
-    return Box(text.c_str(), title.c_str(), flags);
+    // MessageBoxW, never Box(...) with C strings: those convert back to std::wstring and recursed until the stack
+    // overflowed, so every edit-mode message (export errors, the merge question, ...) crashed FastPlay.
+    return MessageBoxW(app_->hwnd_, text.c_str(), title.c_str(), flags);
 }
 
 void Editor::SetOption(const std::wstring& key, const std::wstring& value) {
