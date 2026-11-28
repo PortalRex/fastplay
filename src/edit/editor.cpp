@@ -814,19 +814,26 @@ void Editor::ShowTab(int i) {
     InvalidateRect(side_, nullptr, TRUE);
 }
 
+// MoveWindow lets Windows copy a moved window's old pixels to its new place and repaint only what's newly exposed.
+// On a maximize those pixels aren't valid (the window's surface is reallocated) and the side panel stayed black, so
+// edit-mode windows repaint in full wherever they go.
+static void PlaceWindow(HWND h, int x, int y, int w, int hh) {
+    SetWindowPos(h, nullptr, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+}
+
 void Editor::LayoutSide(const RECT& rc) {
     int g = MulDiv(4, dpi_, 96), tabH = MulDiv(44, dpi_, 96), barH = MulDiv(44, dpi_, 96), sumH = MulDiv(30, dpi_, 96);
     int w = rc.right - g;
-    MoveWindow(tabStrip_.Hwnd(), g, 0, w, tabH, TRUE);
+    PlaceWindow(tabStrip_.Hwnd(), g, 0, w, tabH);
     ShowWindow(tabStrip_.Hwnd(), SW_SHOW);
-    MoveWindow(segBar_.Hwnd(), g, rc.bottom - barH, w, barH, TRUE);
-    MoveWindow(segSummary_.Hwnd(), g, rc.bottom - barH - sumH, w, sumH, TRUE);
-    MoveWindow(cards_.Hwnd(), g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH - sumH), TRUE);
-    MoveWindow(trackBar_.Hwnd(), g, rc.bottom - barH, w, barH, TRUE);
-    MoveWindow(trackList_, g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH), TRUE);
+    PlaceWindow(segBar_.Hwnd(), g, rc.bottom - barH, w, barH);
+    PlaceWindow(segSummary_.Hwnd(), g, rc.bottom - barH - sumH, w, sumH);
+    PlaceWindow(cards_.Hwnd(), g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH - sumH));
+    PlaceWindow(trackBar_.Hwnd(), g, rc.bottom - barH, w, barH);
+    PlaceWindow(trackList_, g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH));
     int hint = MulDiv(32, dpi_, 96);
-    MoveWindow(fileBar_.Hwnd(), g, rc.bottom - barH, w, barH, TRUE);
-    MoveWindow(fileList_, g, tabH + hint, w, std::max(0, (int)rc.bottom - tabH - hint - barH), TRUE);
+    PlaceWindow(fileBar_.Hwnd(), g, rc.bottom - barH, w, barH);
+    PlaceWindow(fileList_, g, tabH + hint, w, std::max(0, (int)rc.bottom - tabH - hint - barH));
 }
 
 void Editor::Layout(const RECT& rc) {
@@ -834,7 +841,7 @@ void Editor::Layout(const RECT& rc) {
     HWND windows[] = {menuStrip_.Hwnd(), controlRow_.Hwnd(), exportBar_.Hwnd(), tl_.Hwnd(), side_};
     if (!active_ || app_->fullscreen_) {
         for (HWND h : windows) ShowWindow(h, SW_HIDE);
-        if (active_) MoveWindow(app_->video_, 0, 0, rc.right, rc.bottom, TRUE);
+        if (active_) PlaceWindow(app_->video_, 0, 0, rc.right, rc.bottom);
         return;
     }
     int menuH = MulDiv(30, dpi_, 96), barH = MulDiv(52, dpi_, 96), rowH = MulDiv(56, dpi_, 96);
@@ -844,12 +851,12 @@ void Editor::Layout(const RECT& rc) {
                                       std::max(MulDiv(240, dpi_, 96), (int)rc.right - MulDiv(320, dpi_, 96)))
                          : 0;
     int midH = std::max(0, (int)rc.bottom - menuH - bottom);
-    MoveWindow(menuStrip_.Hwnd(), 0, 0, rc.right, menuH, TRUE);
-    MoveWindow(app_->video_, 0, menuH, rc.right - sideW, midH, TRUE);
-    MoveWindow(side_, rc.right - sideW, menuH, sideW, midH, TRUE);
-    MoveWindow(tl_.Hwnd(), 0, menuH + midH, rc.right, tlH, TRUE);
-    MoveWindow(controlRow_.Hwnd(), 0, menuH + midH + tlH, rc.right, rowH, TRUE);
-    MoveWindow(exportBar_.Hwnd(), 0, rc.bottom - barH, rc.right, barH, TRUE);
+    PlaceWindow(menuStrip_.Hwnd(), 0, 0, rc.right, menuH);
+    PlaceWindow(app_->video_, 0, menuH, rc.right - sideW, midH);
+    PlaceWindow(side_, rc.right - sideW, menuH, sideW, midH);
+    PlaceWindow(tl_.Hwnd(), 0, menuH + midH, rc.right, tlH);
+    PlaceWindow(controlRow_.Hwnd(), 0, menuH + midH + tlH, rc.right, rowH);
+    PlaceWindow(exportBar_.Hwnd(), 0, rc.bottom - barH, rc.right, barH);
     for (HWND h : windows) ShowWindow(h, SW_SHOWNA);
     if (!sidebar_) ShowWindow(side_, SW_HIDE);
 }

@@ -144,6 +144,7 @@ static std::wstring Num(double v) {
 void Settings::Load(const Ini& ini) {
     const std::wstring s = L"settings";
     singleInstance = ini.GetInt(s, L"single_instance", singleInstance) != 0;
+    sameWindow = ini.GetInt(s, L"open_in_same_window", sameWindow) != 0;
     tray = ini.GetInt(s, L"tray", tray) != 0;
     rememberPosition = ini.GetInt(s, L"remember_position", rememberPosition) != 0;
     autofit = ini.GetInt(s, L"autofit", autofit) != 0;
@@ -186,6 +187,7 @@ void Settings::Load(const Ini& ini) {
 void Settings::Save(Ini& ini) const {
     const std::wstring s = L"settings";
     ini.Set(s, L"single_instance", singleInstance ? L"1" : L"0");
+    ini.Set(s, L"open_in_same_window", sameWindow ? L"1" : L"0");
     ini.Set(s, L"tray", tray ? L"1" : L"0");
     ini.Set(s, L"remember_position", rememberPosition ? L"1" : L"0");
     ini.Set(s, L"autofit", autofit ? L"1" : L"0");
@@ -223,11 +225,8 @@ void Settings::Save(Ini& ini) const {
 // ---------------------------------------------------------------- ResumeStore
 // One entry per line: size<TAB>mtime<TAB>position<TAB>path. Most recent first.
 
-void ResumeStore::Load(const std::wstring& file) {
-    file_ = file;
-    items_.clear();
-    std::wstring text;
-    if (!ReadFileUtf8(file, &text)) return;
+void ResumeStore::Parse(const std::wstring& text, std::list<Entry>* out) {
+    out->clear();
     size_t pos = 0;
     while (pos < text.size()) {
         size_t nl = text.find(L'\n', pos);
@@ -242,19 +241,39 @@ void ResumeStore::Load(const std::wstring& file) {
         e.mtime = wcstoull(line.substr(t1 + 1, t2 - t1 - 1).c_str(), nullptr, 10);
         e.pos = wcstod(line.substr(t2 + 1, t3 - t2 - 1).c_str(), nullptr);
         e.path = line.substr(t3 + 1);
-        if (!e.path.empty()) items_.push_back(std::move(e));
+        if (!e.path.empty()) out->push_back(std::move(e));
     }
 }
 
+void ResumeStore::Load(const std::wstring& file) {
+    file_ = file;
+    ops_.clear();
+    std::wstring text;
+    if (ReadFileUtf8(file, &text)) Parse(text, &items_);
+    else items_.clear();
+}
+
 void ResumeStore::Save() {
-    if (!dirty_ || file_.empty()) return;
+    if (ops_.empty() || file_.empty()) return;
+    // One window at a time between reading the file and writing it back.
+    HANDLE lock = CreateMutexW(nullptr, FALSE, L"Local\\FastPlay.History");
+    if (lock) WaitForSingleObject(lock, 2000);
+    std::wstring text;
+    if (ReadFileUtf8(file_, &text)) {
+        Parse(text, &items_);
+        for (const auto& op : ops_) Apply(op);
+    }
     std::wstring out;
     wchar_t num[96];
     for (const auto& e : items_) {
         swprintf(num, 96, L"%llu\t%llu\t%.3f\t", (unsigned long long)e.size, (unsigned long long)e.mtime, e.pos);
         out += num + e.path + L"\r\n";
     }
-    if (WriteFileUtf8(file_, out)) dirty_ = false;
+    if (WriteFileUtf8(file_, out)) ops_.clear();
+    if (lock) {
+        ReleaseMutex(lock);
+        CloseHandle(lock);
+    }
 }
 
 double ResumeStore::Lookup(const std::wstring& path, uint64_t size, uint64_t mtime) const {
@@ -264,17 +283,26 @@ double ResumeStore::Lookup(const std::wstring& path, uint64_t size, uint64_t mti
     return -1;
 }
 
-void ResumeStore::Put(const std::wstring& path, uint64_t size, uint64_t mtime, double pos) {
-    Remove(path);
-    items_.push_front({path, size, mtime, pos});
+void ResumeStore::Apply(const Op& op) {
+    std::wstring key = util::Lower(op.e.path);
+    for (auto it = items_.begin(); it != items_.end(); ++it)
+        if (util::Lower(it->path) == key) {
+            items_.erase(it);
+            break;
+        }
+    if (!op.put) return;
+    items_.push_front(op.e);
     while (items_.size() > kMax) items_.pop_back();
-    dirty_ = true;
+}
+
+void ResumeStore::Put(const std::wstring& path, uint64_t size, uint64_t mtime, double pos) {
+    ops_.push_back({true, {path, size, mtime, pos}});
+    Apply(ops_.back());
 }
 
 void ResumeStore::Remove(const std::wstring& path) {
-    std::wstring key = util::Lower(path);
-    for (auto it = items_.begin(); it != items_.end(); ++it)
-        if (util::Lower(it->path) == key) { items_.erase(it); dirty_ = true; return; }
+    ops_.push_back({false, {path}});
+    Apply(ops_.back());
 }
 
 std::vector<std::wstring> ResumeStore::Recent(size_t n) const {

@@ -95,6 +95,33 @@ static std::string Hex(const std::wstring& w) {
 
 // ---------------------------------------------------------------- tests
 
+// Two windows share history.txt: each one's save must keep what the other saved meanwhile.
+static void TestHistoryMerge() {
+    std::wstring f = g_tmp + L"\history.txt";
+    {
+        ResumeStore seed;
+        seed.Load(f);
+        seed.Put(L"C:\old.mp4", 1, 1, 10);
+        seed.Save();
+    }
+    ResumeStore a, b;
+    a.Load(f);
+    b.Load(f);
+    a.Put(L"C:\a.mp4", 2, 2, 20);
+    a.Save();
+    b.Put(L"C:\b.mp4", 3, 3, 30);
+    b.Remove(L"C:\old.mp4");
+    b.Save();  // must not drop a.mp4, which b never saw
+    ResumeStore c;
+    c.Load(f);
+    auto r = c.Recent(10);
+    CHECK(r.size() == 2 && r[0] == L"C:\b.mp4" && r[1] == L"C:\a.mp4", "history merge: %d entries", (int)r.size());
+    CHECK(c.Lookup(L"C:\a.mp4", 2, 2) == 20 && c.Lookup(L"C:\b.mp4", 3, 3) == 30 && c.Lookup(L"C:\old.mp4", 1, 1) < 0,
+          "history merge: positions");
+    CHECK(b.Recent(10).size() == 2, "history merge: saving window sees the other's entries");
+    DeleteFileW(f.c_str());
+}
+
 static void TestUtil() {
     printf("[util]\n");
     CHECK(Fmt(3723.4567) == L"01:02:03.457", "Fmt %s", U(Fmt(3723.4567)).c_str());
@@ -649,6 +676,7 @@ int wmain(int argc, wchar_t** argv) {
     CreateDirectoryW(g_tmp.c_str(), nullptr);
     try {
         TestUtil();
+        TestHistoryMerge();
         TestRun();
         TestSegio();
         TestSmall();

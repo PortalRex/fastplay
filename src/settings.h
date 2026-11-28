@@ -3,6 +3,7 @@
 #include "util.h"
 #include <map>
 #include <list>
+#include <vector>
 
 // Minimal INI: sections of key=value lines, comments start with ';' or '#'. Keeps file order on save.
 class Ini {
@@ -25,7 +26,8 @@ private:
 };
 
 struct Settings {
-    bool singleInstance = true;
+    bool singleInstance = true;    // files opened from Explorer go to an idle running window (one in the tray or empty)
+    bool sameWindow = false;       // ...or replace what a busy window is playing (off: a busy window means a new window)
     bool tray = false;             // closing hides to the tray and keeps mpv warm
     bool rememberPosition = true;  // resume where you left off
     bool autofit = true;           // size the window to the video (fit to 75% of the screen)
@@ -76,8 +78,13 @@ public:
     static bool Stat(const std::wstring& path, uint64_t* size, uint64_t* mtime);
 
 private:
+    // Several windows share the file: Save re-reads it and replays this window's changes on top, so one window
+    // never wipes what another saved.
+    struct Op { bool put; Entry e; };
+    static void Parse(const std::wstring& text, std::list<Entry>* out);
+    void Apply(const Op& op);
     std::wstring file_;
     std::list<Entry> items_;  // most recent first
-    bool dirty_ = false;
+    std::vector<Op> ops_;     // changes since the last Load/Save
     static constexpr size_t kMax = 1000;
 };

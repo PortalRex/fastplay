@@ -176,6 +176,19 @@ void App::CreateWindows(bool startHidden) {
     int w = r.right - r.left, h = r.bottom - r.top;
     const RECT& wa = mi.rcWork;
     int x = wa.left + (wa.right - wa.left - w) / 2, y = wa.top + (wa.bottom - wa.top - h) / 2;
+    // A second window steps down and right from any FastPlay window already there instead of covering it exactly.
+    for (int step = MulDiv(32, dpi_, 96), tries = 0; tries < 10; tries++) {
+        bool taken = false;
+        for (HWND o = FindWindowExW(nullptr, nullptr, wc.lpszClassName, nullptr); o && !taken;
+             o = FindWindowExW(nullptr, o, wc.lpszClassName, nullptr)) {
+            RECT orc;
+            taken = IsWindowVisible(o) && GetWindowRect(o, &orc) && std::abs(orc.left - x) < step / 2 &&
+                    std::abs(orc.top - y) < step / 2;
+        }
+        if (!taken || x + step + w > wa.right || y + step + h > wa.bottom) break;
+        x += step;
+        y += step;
+    }
     if (util::TestOffScreen()) {
         // Benchmarks/tests: off every screen, never activated.
         x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 200;
@@ -704,6 +717,8 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
             return TRUE;
         }
         if (cd->dwData != kCopyDataOpen) break;
+        // Busy (a file open in a shown window): decline, and the sender opens its own window.
+        if (!s_.sameWindow && !inTray_ && !path_.empty()) return FALSE;
         std::wstring p((const wchar_t*)cd->lpData, cd->cbData / sizeof(wchar_t));
         while (!p.empty() && p.back() == 0) p.pop_back();
         if (inTray_) ShowFromTray();
@@ -724,7 +739,9 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_CLOSE:
         if (editor_ && !editor_->ConfirmQuit()) return 0;
-        if (s_.tray && !quitting_ && (!util::TestMode() || !util::InstanceSuffix().empty())) HideToTray();
+        // Only one window stays warm in the tray; with another FastPlay window still around, this one quits.
+        if (s_.tray && !quitting_ && (!util::TestMode() || !util::InstanceSuffix().empty()) && !OtherWindowRunning())
+            HideToTray();
         else Quit();
         return 0;
     case WM_DESTROY:

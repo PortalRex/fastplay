@@ -95,6 +95,7 @@ private:
 
     // Start-up
     bool HandOffToRunningInstance(const std::wstring& file);
+    bool OtherWindowRunning() const;
     void CreateWindows(bool startHidden);
     void InitThread();
     void SetMpvOptions(mpv_handle* h);

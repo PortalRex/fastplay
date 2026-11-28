@@ -2,7 +2,8 @@
 # window images with PrintWindow (works for off-screen windows too).
 #   fpctl.ps1 -Pid <pid> -Command "action fullscreen" | "seek 120" | "hover 300" | "open <path>"
 #   fpctl.ps1 -Pid <pid> -Shot out.png [-Popup]     (main window, or the seekbar thumbnail popup)
-param([Parameter(Mandatory)][int]$ProcessId, [string]$Command, [string]$Shot, [switch]$Popup, [string]$Class)
+#   -Instance <name>: a copy started with FASTPLAY_INSTANCE=<name> (its window class is FastPlay.Main.<name>)
+param([Parameter(Mandatory)][int]$ProcessId, [string]$Command, [string]$Shot, [switch]$Popup, [string]$Class, [string]$Instance)
 Add-Type -ReferencedAssemblies System.Drawing @"
 using System;
 using System.Drawing;
@@ -37,7 +38,7 @@ public static class FpCtl {
   }
 }
 "@
-$main = [FpCtl]::Find([uint32]$ProcessId, 'FastPlay.Main')
+$main = [FpCtl]::Find([uint32]$ProcessId, 'FastPlay.Main' + $(if ($Instance) { ".$Instance" } else { '' }))
 if ($main -eq [IntPtr]::Zero) { throw "no FastPlay window for pid $ProcessId" }
 if ($Command) { [FpCtl]::Send($main, $Command) }
 if ($Shot) {

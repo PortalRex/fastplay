@@ -220,7 +220,8 @@ with every setting and key binding listed. **O** opens it in Notepad; changes ap
 
 | Setting | Default | |
 |---|---|---|
-| `single_instance` | 1 | Hand new files to the running player |
+| `single_instance` | 1 | Hand new files to a running FastPlay that's idle (in the tray or with nothing open); when every window is busy the file opens in a new window |
+| `open_in_same_window` | 0 | Hand new files to a running window even when it's playing something (replaces it) |
 | `tray` | 0 | Closing hides to the tray and keeps libmpv warm: ~100 ms to first frame, ~125 MB working set while idle |
 | `remember_position` | 1 | Resume where you left off |
 | `autofit` / `autofit_percent` | 1 / 75 | Size the window to the video at 75 % of the screen (MPC-HC auto-fit) |

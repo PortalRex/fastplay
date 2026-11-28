@@ -88,21 +88,41 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
     return 0;
 }
 
+// Every FastPlay main window except our own (z-order: the most recently used first).
+static std::vector<HWND> OtherMainWindows() {
+    struct Ctx { std::wstring cls; std::vector<HWND> found; } ctx{util::MainClassName(), {}};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        auto* c = (Ctx*)l;
+        wchar_t name[64];
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid != GetCurrentProcessId() && GetClassNameW(h, name, 64) && c->cls == name) c->found.push_back(h);
+        return TRUE;
+    }, (LPARAM)&ctx);
+    return ctx.found;
+}
+
 bool App::HandOffToRunningInstance(const std::wstring& file) {
     // The first instance may still be creating its window; give it a moment.
-    HWND other = nullptr;
-    for (int i = 0; i < 100 && !other; i++) {
-        other = FindWindowW(util::MainClassName().c_str(), nullptr);
-        if (!other) Sleep(20);
+    std::vector<HWND> others;
+    for (int i = 0; i < 100 && others.empty(); i++) {
+        others = OtherMainWindows();
+        if (others.empty()) Sleep(20);
     }
-    if (!other) return false;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(other, &pid);
-    AllowSetForegroundWindow(pid);  // we were started by the user, so we may pass the foreground on
-    COPYDATASTRUCT cd = {kCopyDataOpen, (DWORD)((file.size() + 1) * sizeof(wchar_t)), (void*)file.c_str()};
-    DWORD_PTR result = 0;
-    return SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result) && result;
+    // A window takes the file only when it's idle (in the tray, or nothing open) unless open_in_same_window is set;
+    // when every one is busy, this process becomes a new window.
+    for (HWND other : others) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(other, &pid);
+        AllowSetForegroundWindow(pid);  // we were started by the user, so we may pass the foreground on
+        COPYDATASTRUCT cd = {kCopyDataOpen, (DWORD)((file.size() + 1) * sizeof(wchar_t)), (void*)file.c_str()};
+        DWORD_PTR result = 0;
+        if (SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result) && result) return true;
+    }
+    return false;
 }
+
+bool App::OtherWindowRunning() const { return !OtherMainWindows().empty(); }
 
 void App::SetMpvOptions(mpv_handle* h) {
     std::wstring cache = util::LocalCacheDir() + L"\\shaders";
@@ -353,7 +373,10 @@ void App::StepFile(int dir) {
                                 FIND_FIRST_EX_LARGE_FETCH);
     if (f != INVALID_HANDLE_VALUE) {
         do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsMediaExt(fd.cFileName)) names.push_back(fd.cFileName);
+            // ".fastcut-…" are an export's temporary pieces (written next to the output, deleted when it ends).
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsMediaExt(fd.cFileName) &&
+                wcsncmp(fd.cFileName, L".fastcut-", 9) != 0)
+                names.push_back(fd.cFileName);
         } while (FindNextFileW(f, &fd));
         FindClose(f);
     }
