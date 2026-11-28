@@ -1,7 +1,8 @@
 // Console harness for src/edit/exporter.cpp: exports segments from a small H.264 MP4 in every cut mode (separate
 // and merged), one Discord size-limited re-encode, a keyframe cut from a big fragmented OBS recording, track
-// extraction, black detection and lossless joins (incl. a fragmented MP4 through the concat "option" directive).
-// Every output goes under bench\edit-tests\export and is deleted at the end.
+// extraction, black detection, lossless joins (incl. a fragmented MP4 through the concat "option" directive) and speed
+// changes on a generated clip with audio (white flash + beep every second, for checking sync by ear or script).
+// Every output goes under bench\edit-tests\export and is deleted at the end, unless EXPORT_TEST_KEEP is set.
 #include "../../src/edit/exporter.h"
 #include "../../src/edit/ffrun.h"
 #include "../../src/edit/media.h"
@@ -58,12 +59,12 @@ static std::vector<int> AllStreams(const MediaInfo& m) {
 }
 
 static void ExportCase(const char* name, const MediaInfo& m, const KeyframeIndex& kfi, EditSettings s,
-                       const std::vector<Segment>& segs) {
-    printf("\n[%s] mode=%s merge=%d discord=%d limit=%dMB\n", name, U(s.cutMode).c_str(), s.merge, s.discordReady,
-           s.discordSizeMB);
+                       const std::vector<Segment>& segs, double speed = 1) {
+    printf("\n[%s] mode=%s merge=%d discord=%d limit=%dMB speed=%g\n", name, U(s.cutMode).c_str(), s.merge,
+           s.discordReady, s.discordSizeMB, speed);
     int progressCalls = 0;
     double lastFrac = 0;
-    Exporter ex(m, s, AllStreams(m), -1, 1.0, kfi, [&](double f, const std::wstring&) {
+    Exporter ex(m, s, AllStreams(m), -1, speed, kfi, [&](double f, const std::wstring&) {
         progressCalls++;
         if (f >= 0) lastFrac = f;
     });
@@ -83,7 +84,7 @@ static void ExportCase(const char* name, const MediaInfo& m, const KeyframeIndex
                 for (auto& g : segs) expected += g.Duration();
             else
                 expected = segs[i].Duration();
-            Describe(outs[i], expected);
+            Describe(outs[i], expected / speed);
         }
         if (issues.empty()) printf("  verify: OK\n");
         for (auto& is : issues) printf("  verify issue: %s\n", U(is).c_str());
@@ -176,6 +177,57 @@ int main() {
     }
     printf("\ntemp files left after exports: %d\n", CountTempFiles());
 
+    // ---- speed changes: the audio is sped up with the video (atempo), in every cut mode and in a re-encode ----
+    try {
+        std::wstring sync = std::wstring(kOut) + L"\\sync.mp4";
+        ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
+                               L"testsrc2=s=320x240:r=30:d=12", L"-f", L"lavfi", L"-i",
+                               L"aevalsrc='0.5*sin(2*PI*880*t)*lt(mod(t,1),0.1)':s=48000:d=12", L"-vf",
+                               L"drawbox=c=white:t=fill:enable='lt(mod(t,1),0.1)'", L"-c:v", L"libx264", L"-g", L"60",
+                               L"-keyint_min", L"60", L"-sc_threshold", L"0", L"-pix_fmt", L"yuv420p", L"-c:a", L"aac",
+                               L"-shortest", sync}, nullptr).Check();
+        MediaInfo sm = Probe(sync, nullptr);
+        KeyframeIndex sk = Keyframes(sm, sm.Video()->index, nullptr);
+        std::vector<Segment> ssegs(2);
+        ssegs[0].start = 1.3, ssegs[0].end = 4.7;  // keyframes every 2 s: both contain one, for the normal cut
+        ssegs[1].start = 6.2, ssegs[1].end = 10.5;
+        for (double speed : {2.0, 0.5}) {
+            for (const wchar_t* mode : {L"keyframe", L"exact", L"smart"}) {
+                EditSettings s = base;
+                s.cutMode = mode;
+                s.nameTemplate = std::wstring(L"{name}-") + mode + (speed > 1 ? L"-x2-{n}" : L"-half-{n}");
+                std::string name = "speed " + U(mode);
+                ExportCase(name.c_str(), sm, sk, s, ssegs, speed);
+            }
+        }
+        EditSettings s = base;
+        s.merge = true;
+        s.mergeTemplate = L"{name}-merged-x2";
+        ExportCase("speed merged", sm, sk, s, ssegs, 2);
+        s.merge = false;
+        s.discordReady = true;
+        s.discordSizeMB = 1;
+        s.nameTemplate = L"{name}-discord-x1.5-{n}";
+        ExportCase("speed discord", sm, sk, s, {Segment{0.5, 11.5}}, 1.5);
+        // HEVC: Discord-ready re-encodes it to H.264 (the audio goes through the encoder's atempo then).
+        std::wstring hevc = std::wstring(kOut) + L"\\sync-hevc.mp4";
+        ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-i", sync, L"-c:v", L"libx265",
+                               L"-x265-params", L"log-level=error", L"-c:a", L"copy", hevc}, nullptr).Check();
+        MediaInfo hm = Probe(hevc, nullptr);
+        KeyframeIndex hk = Keyframes(hm, hm.Video()->index, nullptr);
+        s.nameTemplate = L"{name}-discord-x1.5-{n}";
+        ExportCase("speed discord re-encode", hm, hk, s, {ssegs[0]}, 1.5);
+        s.discordReady = false;
+        s.format = L"mkv";
+        s.nameTemplate = L"{name}-mkv-x3-{n}";
+        ExportCase("speed mkv x3", sm, sk, s, {ssegs[1]}, 3);
+        s.format = L"mov";
+        s.nameTemplate = L"{name}-x0.25-{n}";
+        ExportCase("speed mov x0.25", sm, sk, s, {ssegs[0]}, 0.25);
+    } catch (const std::exception& e) {
+        PrintError("speed", e);
+    }
+
     // ---- tools on the small file ----
     try {
         t0 = Now();
@@ -249,8 +301,10 @@ int main() {
     }
 
     printf("\ntemp files left: %d\n", CountTempFiles());
-    CleanOutDir();
-    RemoveDirectoryW(kOut);
+    if (!_wgetenv(L"EXPORT_TEST_KEEP")) {
+        CleanOutDir();
+        RemoveDirectoryW(kOut);
+    }
     printf("%s (%d failure(s))\n", failures ? "DONE WITH FAILURES" : "DONE", failures);
     return failures ? 1 : 0;
 }

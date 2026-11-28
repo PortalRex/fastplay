@@ -714,7 +714,7 @@ struct ExportDlg : Dialog {
         f.Edit(kExpMergeName, L"Merged name");
         f.Gap(-3);
         f.Hint(L"Tokens: {name} {n} {label} {start} {end}");
-        f.Edit(kExpSpeed, L"Speed ×", 40, L"1 = unchanged; other speeds retime the video and drop audio");
+        f.Edit(kExpSpeed, L"Speed ×", 40, L"1 = unchanged; other speeds retime video and audio (audio re-encoded)");
         f.Gap(2);
         f.CheckRow({{kExpMeta, L"Preserve metadata"}, {kExpChapters, L"Preserve chapters"}});
         f.Check(kExpSegChapters, L"Create chapters from segments (merge)");

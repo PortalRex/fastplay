@@ -39,6 +39,32 @@ const std::initializer_list<const char*> kWebAudio = {"aac", "mp3"};
 
 bool Mp4Like(const std::wstring& ext) { return OneOf(ext, kMp4Like); }
 
+// Audio filter for a speed change: tempo changes, pitch stays. One atempo takes 0.5x to 100x, so others are chained.
+std::wstring Atempo(double speed) {
+    std::wstring f;
+    auto add = [&](double x) { f += (f.empty() ? L"atempo=" : L",atempo=") + Num(x); };
+    while (speed < 0.5) {
+        add(0.5);
+        speed /= 0.5;
+    }
+    while (speed > 100) {
+        add(100);
+        speed /= 100;
+    }
+    add(speed);
+    return f;
+}
+
+// Encoder for audio that has to be re-encoded (mixed tracks, speed change), suited to the output container.
+std::vector<std::wstring> AudioCodecFor(std::wstring ext) {
+    ext = util::Lower(ext);
+    if (ext == L".webm" || ext == L".opus" || ext == L".ogg") return {L"-c:a", L"libopus", L"-b:a", L"160k"};
+    if (ext == L".mp3") return {L"-c:a", L"libmp3lame", L"-b:a", L"192k"};
+    if (ext == L".flac" || ext == L".mka") return {L"-c:a", L"flac"};
+    if (ext == L".wav") return {L"-c:a", L"pcm_s16le"};
+    return {L"-c:a", L"aac", L"-b:a", L"192k"};
+}
+
 std::wstring W(const std::string& s) { return util::Wide(s); }
 std::wstring I(long long v) { return std::to_wstring(v); }
 
@@ -338,11 +364,22 @@ struct Exporter::Impl {
         return UniquePath(path);
     }
 
-    // Input options applied to the source file: rotation override and speed (FPS) change.
+    // Input options applied to the source file: rotation override and speed (FPS) change. The speed change rescales
+    // video and subtitle timestamps only: audio is decoded and sped up by atempo (see AudioSpeed), and rescaled audio
+    // timestamps would leave the samples at their old rate.
     Args SourceOptions() const {
         Args a;
         if (rotation >= 0) Add(a, {L"-display_rotation:v", Num(-rotation)});
-        if (speed != 1) Add(a, {L"-itsscale", Num(1 / speed)});
+        if (speed != 1) Add(a, {L"-itsscale:v", Num(1 / speed), L"-itsscale:s", Num(1 / speed)});
+        return a;
+    }
+
+    // Output options that play the kept audio at the export speed (re-encoded: audio can't be retimed losslessly).
+    Args AudioSpeed(const std::wstring& ext, const std::vector<StreamInfo>& sts) const {
+        bool audio = std::any_of(sts.begin(), sts.end(), [](auto& st) { return st.type == "audio"; });
+        if (speed == 1 || !audio) return {};
+        Args a = {L"-filter:a", Atempo(speed)};
+        Add(a, AudioCodecFor(ext));
         return a;
     }
 
@@ -352,7 +389,9 @@ struct Exporter::Impl {
         Add(a, {L"-c", L"copy"});
         if (hasTextSubs && Mp4Like(ext)) Add(a, {L"-c:s", L"mov_text"});
         Add(a, HevcTag(ext));
-        if (ReencodeAudio()) Add(a, {L"-c:a", L"aac", L"-b:a", L"160k"});
+        Args retimed = AudioSpeed(ext, sts);
+        if (!retimed.empty()) Add(a, retimed);
+        else if (ReencodeAudio()) Add(a, {L"-c:a", L"aac", L"-b:a", L"160k"});
         // A copied FLAC stream keeps the source's STREAMINFO (total length), so a 5 s cut claimed the whole song.
         // Re-encoding FLAC is lossless and fast, and writes the right header.
         else if (util::Lower(ext) == L".flac") Add(a, {L"-c:a", L"flac"});
@@ -421,13 +460,11 @@ struct Exporter::Impl {
     // picture downscaled (1080p, 720p...) only when there would be too few bits per pixel.
     void Reencode(const Segment& seg, const std::wstring& outPath, double bf, double span, const std::wstring& msg,
                   Cancel* ct) {
-        std::vector<StreamInfo> all = KeptStreams(), kept;
+        std::vector<StreamInfo> kept = KeptStreams();
         const StreamInfo* v = nullptr;
-        for (auto& st : all)
+        for (auto& st : kept)
             if (st.type == "video" && !st.isCoverArt) { v = &st; break; }
         if (!v) throw EditError(L"No video stream to encode");
-        for (auto& st : all)
-            if (!(speed != 1 && st.type == "audio")) kept.push_back(st);
         bool hasAudio = std::any_of(kept.begin(), kept.end(), [](auto& st) { return st.type == "audio"; });
         bool hasSubs = std::any_of(kept.begin(), kept.end(), [](auto& st) { return st.type == "subtitle"; });
         double dur = seg.Duration() / speed;
@@ -487,6 +524,7 @@ struct Exporter::Impl {
         Add(tail, {L"-fps_mode", fpsCap > 0 ? L"cfr" : L"passthrough", L"-g", I((long long)RoundEven(gop))});
         // Audio is re-encoded too: copied audio would start at the packet before the cut, hidden by an edit list that
         // merging ignores (half a second of extra sound). AAC encoding is nearly free next to the video.
+        if (hasAudio && speed != 1) Add(tail, {L"-filter:a", Atempo(speed)});
         if (hasAudio) Add(tail, {L"-c:a", L"aac", L"-b:a", L"192k"});
         if (hasSubs) Add(tail, {L"-c:s", L"mov_text"});
         Add(tail, {L"-map_metadata", s.preserveMetadata ? L"0" : L"-1", L"-map_chapters", s.preserveChapters ? L"0" : L"-1"});
@@ -597,15 +635,16 @@ struct Exporter::Impl {
         if (whole) {
             Add(a, SrcIn(m));
         } else if (speed != 1) {
-            // Timestamps are rescaled, so keep the simple forms.
-            if (mode == L"exact") {
-                Add(a, SrcIn(m));
-                Add(a, {L"-ss", Num(seg.start / speed), L"-t", Num(dur)});
-            } else {
-                Add(a, {L"-ss", Num(seg.start)});
-                Add(a, SrcIn(m));
-                Add(a, {L"-t", Num(dur)});
-            }
+            // Timestamps are rescaled, so keep the simple form: seek on the input (source time) and give the length in
+            // output time. The seek goes to the keyframe the video starts at (the one before for a keyframe cut, the
+            // first inside for a normal cut), so the decoded audio starts with the video: a later audio start left a
+            // gap that merging turned into a shift. A hair past the keyframe, so rounding can't seek to the one before.
+            double from = seg.start;
+            int k = mode == L"exact" ? FirstKeyframeAtOrAfter(seg.start) : ki;
+            if (k >= 0 && keyframes[k] < seg.end) from = keyframes[k] + 0.0005;
+            Add(a, {L"-ss", Num(from)});
+            Add(a, SrcIn(m));
+            Add(a, {L"-t", Num((seg.end - from) / speed)});
         } else if (mode == L"exact") {
             Add(a, CopyRange(seg.start, seg.end));
         } else if (ki >= 0) {
@@ -615,8 +654,6 @@ struct Exporter::Impl {
             Add(a, SrcIn(m));
             Add(a, {L"-t", Num(dur)});
         }
-        if (speed != 1)  // audio cannot be retimed losslessly
-            kept.erase(std::remove_if(kept.begin(), kept.end(), [](auto& st) { return st.type == "audio"; }), kept.end());
         bool subs = std::any_of(kept.begin(), kept.end(), [](auto& st) { return st.type == "subtitle"; });
         Add(a, OutputOptions(Ext(outPath), Maps(kept), subs, dur, kept));
         if (Has(a, L"-copyts")) EnsureMakeZero(a);
@@ -661,6 +698,15 @@ struct Exporter::Impl {
                 },
                 {}, false);
         return last > first ? last - first : 0;
+    }
+
+    // The cut mode that really runs: smart cut falls back to a keyframe cut for a speed change or a codec it can't
+    // encode (see SmartCut).
+    std::wstring CutModeUsed() const {
+        if (s.cutMode != L"smart") return s.cutMode;
+        const StreamInfo* v = m.Video();
+        bool smart = v && (v->codec == "h264" || v->codec == "hevc") && Kept(v->index) && speed == 1;
+        return smart ? s.cutMode : L"keyframe";
     }
 
     // Re-encodes only the frames between the cut point and the next keyframe, copies the rest, then joins them.
@@ -845,7 +891,6 @@ struct Exporter::Impl {
     // "Mix all audio tracks" for Discord-ready exports: Discord (and most players) only play the first audio track, so
     // game + mic recordings (ShadowPlay, OBS multi-track) would lose all but one. Lossless exports keep them apart.
     int AudioKept() const {
-        if (speed != 1) return 0;  // audio is dropped then
         auto k = KeptStreams();
         return (int)std::count_if(k.begin(), k.end(), [](auto& st) { return st.type == "audio"; });
     }
@@ -859,12 +904,7 @@ struct Exporter::Impl {
         // normalize=0: plain sum, so neither track gets quieter than it was on its own. duration=first: as long as the
         // first track ("longest" padded the clip with ~0.4 s of silence).
         graph += L"amix=inputs=" + I(n) + L":duration=first:normalize=0[a]";
-        Args codec;
-        if (ext == L".webm" || ext == L".opus" || ext == L".ogg") codec = {L"-c:a", L"libopus", L"-b:a", L"160k"};
-        else if (ext == L".mp3") codec = {L"-c:a", L"libmp3lame", L"-b:a", L"192k"};
-        else if (ext == L".flac" || ext == L".mka") codec = {L"-c:a", L"flac"};
-        else if (ext == L".wav") codec = {L"-c:a", L"pcm_s16le"};
-        else codec = {L"-c:a", L"aac", L"-b:a", L"160k"};
+        Args codec = AudioCodecFor(ext);
         std::wstring tmp = TempBase(util::DirName(path)) + ext;
         Args a = Head();
         Add(a, {L"-i", path, L"-filter_complex", graph, L"-map", L"0:v?", L"-map", L"[a]", L"-map", L"0:s?", L"-c", L"copy"});
@@ -925,7 +965,6 @@ struct Exporter::Impl {
         std::vector<StreamInfo> kept;
         bool mixed = MixAudio(), firstAudio = true;
         for (auto& st : KeptStreams()) {
-            if (speed != 1 && st.type == "audio") continue;
             if (mixed && st.type == "audio" && !std::exchange(firstAudio, false)) continue;  // mixed into the first
             kept.push_back(st);
         }
@@ -961,7 +1000,7 @@ struct Exporter::Impl {
             double early = 0, late = 0;
             for (auto& g : group) {
                 if (transcode) continue;  // re-encoded: frame-exact
-                if (s.cutMode == L"keyframe") {
+                if (CutModeUsed() == L"keyframe") {
                     int k = LastKeyframeAtOrBefore(g.start);
                     if (k >= 0) early += g.start - keyframes[k] + DtsMargin(k);
                 } else if (s.cutMode == L"exact") {
