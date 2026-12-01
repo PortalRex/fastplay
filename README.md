@@ -78,6 +78,13 @@ the pre-warm itself takes as long as the device libmpv would have created.
   (on by default): files with two or more audio tracks (ShadowPlay game + mic, OBS multi-track) play them summed
   together through mpv's `lavfi-complex` (`amix`, no level change), and Discord-ready exports mix them into one track
   too, since Discord only plays the first. Lossless exports keep the tracks apart. Toggle in the Audio menu.
+- **Fix delay** (Audio menu): for recordings whose sound comes seconds late (capture cards), drifting over time.
+  FastPlay reads the whole file in the background (idle CPU, very low disk priority; about 5 s per minute of 1440p60
+  on a hard disk), matches moments where the picture changes with moments where the sound changes, and finds the
+  delay along the file (a slowly changing path, so stretches without matching sound don't throw it off). The result
+  is remembered per file (`delays.txt` next to `history.txt`) and followed during playback; Num+/Num- still nudge it.
+  Click it again to turn it off, or while it measures to stop. If too little of the sound goes with the picture it
+  says so instead of guessing.
 - **Subtitles**: bigger/smaller, up/down, load external file.
 - **Taskbar**: progress on the taskbar button and Previous / Play-Pause / Next buttons in its thumbnail (set up after
   the first frame, so COM never touches start-up).

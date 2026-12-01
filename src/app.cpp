@@ -245,6 +245,7 @@ void App::OnMpvReady(bool ok) {
 double App::PrepareOpen(const std::wstring& path) {
     SaveResume();
     RetireThumbnails();
+    ResetAvDelay();  // the next file gets its own (LoadAvDelay once it's loaded)
     path_ = path;
     if (path.find(L"://") == std::wstring::npos) markers_.Load(path);
     else markers_.Clear();  // streams: markers only live until the next file
@@ -335,6 +336,7 @@ void App::CloseFile() {
     if (EditActive()) editor_->OnFileClosed();
     SaveResume();
     RetireThumbnails();
+    ResetAvDelay();
     mpvx::Cmd(mpv_, {"stop"});
     path_.clear();
     markers_.Clear();
@@ -481,6 +483,7 @@ void App::DrainEvents() {
             util::TimingLog("file loaded");
             UpdateTitle();
             ApplyAudioMix(false);
+            LoadAvDelay();
             break;
         case MPV_EVENT_VIDEO_RECONFIG:
             break;

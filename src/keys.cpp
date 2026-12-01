@@ -126,6 +126,7 @@ static const ActionInfo kActions[] = {
     {Act::NextMarker, L"next_marker", L"Next marker", L"Shift+PageDown"},
     {Act::PrevMarker, L"previous_marker", L"Previous marker", L"Shift+PageUp"},
     {Act::ClearMarkers, L"clear_markers", L"Delete all markers", L""},
+    {Act::FixAudioDelay, L"fix_audio_delay", L"Fix delay", L""},
 };
 
 const ActionInfo* Actions(int* count) {

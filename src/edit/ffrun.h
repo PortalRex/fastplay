@@ -26,8 +26,9 @@ Result Run(const std::wstring& exe, const std::vector<std::wstring>& args, Cance
            LineFn onErr = {}, bool logIt = true);
 
 // Raw stdout to onData (return false to stop early, which kills the tool). Throws Cancelled when ct is set.
+// background: the tool runs at idle CPU and very low disk priority.
 void RunStream(const std::wstring& exe, const std::vector<std::wstring>& args, Cancel* ct,
-               const std::function<bool(const uint8_t* data, size_t size)>& onData);
+               const std::function<bool(const uint8_t* data, size_t size)>& onData, bool background = false);
 
 std::wstring CmdLine(const std::wstring& exe, const std::vector<std::wstring>& args);  // for the log
 void AddLog(const std::wstring& text);

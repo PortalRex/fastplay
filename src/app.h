@@ -23,6 +23,8 @@ enum : UINT {
     WM_APP_RECYCLED,           // a file went to the Recycle Bin (wParam = ok, lParam = std::wstring* name)
     WM_APP_DCLIP_PROGRESS,     // Discord clip progress (lParam = std::wstring* text)
     WM_APP_DCLIP_DONE,         // Discord clip finished (lParam = DiscordClipResult*)
+    WM_APP_AVSYNC_PROGRESS,    // Fix delay measurement progress (wParam = percent)
+    WM_APP_AVSYNC_DONE,        // Fix delay measurement finished (lParam = AvSyncResult*)
 };
 
 // Menu / taskbar command ids shared by window.cpp and features.cpp.
@@ -61,7 +63,9 @@ struct BarState {
 
 class ControlBar;
 class ThumbPopup;
-namespace edit { class Editor; struct Cancel; }
+namespace edit { class Editor; struct Cancel; struct AvDelayMap; }
+struct AvSyncResult;
+constexpr UINT_PTR kTimerAvDelay = 10;  // Fix delay: follows a drifting delay during playback
 struct DiscordClipResult;
 
 class App {
@@ -180,6 +184,16 @@ private:
     void DiscordClip();                                               // A-B range -> small MP4, copied (Ctrl+Shift+C)
     void OnDiscordClipDone(DiscordClipResult* r);
     void ApplyAudioMix(bool announce);                                // mpv lavfi-complex amix of all audio tracks
+
+    // avdelay.cpp: Audio > Fix delay (whole-file audio delay measured in the background, remembered per file)
+    void FixAudioDelay();                     // starts the measurement / stops it / turns the fix off
+    void OnAvSyncDone(AvSyncResult* r);
+    void LoadAvDelay();                       // file loaded: the remembered fix, if any
+    void ResetAvDelay();
+    void ApplyAvDelay(bool force, bool exact = false);  // mpv's delay for the current position
+    bool NudgeAvDelay(double step);           // Num+/Num- while the fix is on
+    void AddFixDelayItem(HMENU audio, bool hasFile);
+    void StopAvSync();                        // quitting: stop the measurement
     void ShowHelp();
     void OpenUrlDialog();
     bool ExtraAction(Act a);           // handles the actions added in features.cpp
@@ -299,6 +313,14 @@ private:
     bool dclipBusy_ = false;
 
     bool audioMixed_ = false;  // lavfi-complex is mixing this file's audio tracks
+
+    // Fix delay
+    std::thread avsyncThread_;
+    std::shared_ptr<edit::Cancel> avsyncCancel_;  // set while measuring
+    int avsyncPct_ = -1;
+    std::shared_ptr<edit::AvDelayMap> avDelay_;   // the open file's fix (null = none)
+    double avDelayApplied_ = 0;                   // audio-delay last given to mpv
+    double avDelayUser_ = 0;                      // Num+/Num- on top of the fix
 
     MarkerList markers_;       // timeline markers of the current file
 

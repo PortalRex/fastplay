@@ -512,6 +512,12 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
         if (dclipBusy_) mpvx::ShowText(mpv_, *text, 2000);
         return 0;
     }
+    case WM_APP_AVSYNC_PROGRESS:
+        avsyncPct_ = (int)w;
+        return 0;
+    case WM_APP_AVSYNC_DONE:
+        OnAvSyncDone((AvSyncResult*)l);
+        return 0;
     case WM_APP_DCLIP_DONE:
         OnDiscordClipDone((DiscordClipResult*)l);
         return 0;
@@ -591,6 +597,9 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
         case kTimerBenchExit:
             KillTimer(hwnd_, kTimerBenchExit);
             Quit();
+            return 0;
+        case kTimerAvDelay:
+            ApplyAvDelay(false);
             return 0;
         }
         return 0;
@@ -1091,8 +1100,12 @@ void App::DoAction(Act a) {
     case Act::SpeedUp: ChangeSpeed(1); break;
     case Act::SpeedDown: ChangeSpeed(-1); break;
     case Act::SpeedReset: ChangeSpeed(0); break;
-    case Act::AudioDelayUp: mpvx::CmdAsync(mpv_, {"osd-msg", "add", "audio-delay", "0.010"}); break;
-    case Act::AudioDelayDown: mpvx::CmdAsync(mpv_, {"osd-msg", "add", "audio-delay", "-0.010"}); break;
+    case Act::AudioDelayUp:
+        if (!NudgeAvDelay(0.010)) mpvx::CmdAsync(mpv_, {"osd-msg", "add", "audio-delay", "0.010"});
+        break;
+    case Act::AudioDelayDown:
+        if (!NudgeAvDelay(-0.010)) mpvx::CmdAsync(mpv_, {"osd-msg", "add", "audio-delay", "-0.010"});
+        break;
     case Act::SubDelayUp: mpvx::CmdAsync(mpv_, {"osd-msg", "add", "sub-delay", "0.1"}); break;
     case Act::SubDelayDown: mpvx::CmdAsync(mpv_, {"osd-msg", "add", "sub-delay", "-0.1"}); break;
     case Act::NextChapter:
@@ -1260,6 +1273,7 @@ void App::BuildMenu(HMENU m) {
     item(audio, Act::Mute, bar_.mute);
     item(audio, Act::AudioDelayUp, false, f);
     item(audio, Act::AudioDelayDown, false, f);
+    AddFixDelayItem(audio, f);
     AppendMenuW(m, MF_POPUP, (UINT_PTR)audio, L"Audio");
 
     HMENU subs = CreatePopupMenu();
@@ -1506,6 +1520,7 @@ void App::Quit() {
     if (clipThread_.joinable()) clipThread_.join();
     if (dclipCancel_) dclipCancel_->flag = true;  // kills its ffmpeg; the exporter removes its temp files
     if (dclipThread_.joinable()) dclipThread_.join();
+    StopAvSync();
     MSG done;  // results posted while we were joining
     while (PeekMessageW(&done, hwnd_, WM_APP_DCLIP_PROGRESS, WM_APP_DCLIP_DONE, PM_REMOVE)) {
         if (done.message == WM_APP_DCLIP_DONE) OnDiscordClipDone((DiscordClipResult*)done.lParam);

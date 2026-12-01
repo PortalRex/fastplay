@@ -109,7 +109,8 @@ class Proc {
 public:
     HANDLE process = nullptr, job = nullptr, out = nullptr, err = nullptr;
 
-    void Start(const std::wstring& exe, const std::vector<std::wstring>& args) {
+    // background: idle CPU priority and very low disk priority, for long jobs that must not disturb playback.
+    void Start(const std::wstring& exe, const std::vector<std::wstring>& args, bool background = false) {
         SECURITY_ATTRIBUTES sa = {sizeof sa, nullptr, TRUE};
         HANDLE outW = nullptr, errW = nullptr, nul = INVALID_HANDLE_VALUE;
         auto fail = [&](DWORD e) {
@@ -165,8 +166,20 @@ public:
             CloseHandle(job);
             job = nullptr;
         }
+        if (background) Lower(process);
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
+    }
+
+    static void Lower(HANDLE h) {
+        SetPriorityClass(h, IDLE_PRIORITY_CLASS);
+        MEMORY_PRIORITY_INFORMATION mem = {MEMORY_PRIORITY_LOW};
+        SetProcessInformation(h, ProcessMemoryPriority, &mem, sizeof mem);
+        // Disk priority has no documented setter for another process; ntdll's is what Task Manager-style tools use.
+        using SetInfo = LONG(NTAPI*)(HANDLE, int, PVOID, ULONG);
+        static auto set = (SetInfo)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationProcess");
+        ULONG veryLow = 0;  // IoPriorityVeryLow
+        if (set) set(h, 33 /* ProcessIoPriority */, &veryLow, sizeof veryLow);
     }
 
     void Kill() {
@@ -391,10 +404,10 @@ Result Run(const std::wstring& exe, const std::vector<std::wstring>& args, Cance
 }
 
 void RunStream(const std::wstring& exe, const std::vector<std::wstring>& args, Cancel* ct,
-               const std::function<bool(const uint8_t* data, size_t size)>& onData) {
+               const std::function<bool(const uint8_t* data, size_t size)>& onData, bool background) {
     if (ct && ct->Cancelled()) throw Cancelled();
     Proc p;
-    p.Start(exe, args);
+    p.Start(exe, args, background);
 
     // stderr must be drained or the tool blocks once the pipe is full.
     std::thread errThread([h = p.err] {

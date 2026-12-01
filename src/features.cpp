@@ -857,6 +857,7 @@ bool App::ExtraAction(Act a) {
     case Act::RepeatFile: SetAfterPlayback(s_.afterPlayback == 2 ? 0 : 2); return true;
     case Act::SaveClip: SaveClip(); return true;
     case Act::DiscordClip: DiscordClip(); return true;
+    case Act::FixAudioDelay: FixAudioDelay(); return true;
     case Act::MixAudio:
         s_.mixAudioTracks = !s_.mixAudioTracks;
         ApplyAudioMix(true);

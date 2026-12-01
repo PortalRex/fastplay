@@ -32,6 +32,7 @@ enum class Act : int {
     PanUpRight, PanDownLeft, PanDownRight, PanCenter, ViewCompact,
     // Timeline markers
     AddMarker, DeleteMarker, RenameMarker, NextMarker, PrevMarker, ClearMarkers,
+    FixAudioDelay,
     Count
 };
 
