@@ -132,7 +132,9 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
   Discord-ready, which Discord surely plays), AAC into MP3 becomes MP3, and so on. Sound-only files leave the picture
   out (cover art stays) and are cut exactly at the segment start. Animations are made from the picture alone at
   `anim_width` (480 px, 0 = the video's own) and `anim_fps` (15), both in the Export dialog; merged segments become
-  one animation, GIF gets its own palette. WebP is usually about ten times smaller than GIF for gameplay.
+  one animation, GIF gets its own palette. WebP is usually about ten times smaller than GIF for gameplay. With
+  Discord-ready and a size limit, animations are fitted like video: narrower (down to 320 px), then fewer frames
+  (down to 8 fps), then narrower again, until they fit.
 - **Overwrite the original** (File > *Export and overwrite the original...*, or the check box at the bottom of the
   Export dialog, which then shows a red warning): the included segments become one lossless file in the source's own
   format (no Discord re-encode, size limit or audio mix), written next to the source and checked, and only then put

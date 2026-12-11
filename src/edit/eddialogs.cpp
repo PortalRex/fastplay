@@ -725,7 +725,7 @@ struct ExportDlg : Dialog {
         f.Check(kExpFastStart, L"MP4/MOV: move index to front (faststart)");
         f.Check(kExpDiscord, L"Discord-ready: re-encode HEVC/AV1/10-bit video to H.264 (H.264 stays lossless)");
         f.Gap(2);
-        f.Edit(kExpSizeMB, L"Size limit (MB)", 40, L"Discord upload limit, 0 = none; bigger exports are re-encoded");
+        f.Edit(kExpSizeMB, L"Size limit (MB)", 40, L"Discord upload limit, 0 = none; bigger exports are re-encoded, GIFs made smaller");
         f.Check(kExpVerify, L"Check outputs after export (duration, tracks)");
         f.Check(kExpConfirm, L"Show this dialog before every export");
         if (withOverwrite) {

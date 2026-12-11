@@ -712,8 +712,69 @@ struct Exporter::Impl {
     // GIF / animated WebP / APNG from one or more segments (merged into one animation): every segment is its own
     // input (a fast seek each), joined by the concat filter, then paced (anim_fps) and sized (anim_width) before the
     // encoder. GIF gets a palette made for the clip (only 256 colours), dithered.
-    void Animate(const std::vector<Segment>& segs, const std::wstring& outPath, double bf, double span,
-                 const std::wstring& msg, Cancel* ct) const {
+    struct AnimSize {
+        int width = 0;  // 0: the picture's own
+        double fps = 15;
+    };
+
+    // The animation's picture width as shown (after rotation), 0 when unknown.
+    int AnimShownWidth() const {
+        std::vector<StreamInfo> kept = KeptStreams();
+        if (kept.empty()) return 0;
+        const StreamInfo& v = kept[0];
+        return ((rotation >= 0 ? rotation : v.rotation) % 180) != 0 ? v.height : v.width;
+    }
+
+    // What the dialog asked for: anim_width (never wider than the picture) and anim_fps (never above the source's).
+    AnimSize AnimRequested() const {
+        AnimSize a;
+        std::vector<StreamInfo> kept = KeptStreams();
+        int shown = AnimShownWidth();
+        a.width = s.animWidth > 0 && (shown <= 0 || s.animWidth < shown) ? s.animWidth : 0;
+        a.fps = s.animFps > 0 ? s.animFps : 15;
+        if (!kept.empty() && kept[0].fps > 0) a.fps = std::min(a.fps, kept[0].fps * speed);
+        return a;
+    }
+
+    // A smaller animation for an output 'ratio' times too big (size ~ width^2 x fps): narrower down to 320 px first
+    // (gameplay stays readable), then fewer frames down to 8 fps, then narrower again down to 96 px. False when it
+    // can't get any smaller.
+    bool ShrinkAnim(AnimSize& a, double ratio) const {
+        double w = a.width > 0 ? a.width : AnimShownWidth(), f = a.fps, need = ratio;
+        if (w <= 0) return false;
+        const double w0 = w, f0 = f;
+        if (w > 320) {
+            double nw = std::max(320.0, w * std::sqrt(need));
+            need /= (nw / w) * (nw / w);
+            w = nw;
+        }
+        if (need < 0.999 && f > 8) {
+            double nf = std::max(8.0, f * need);
+            need /= nf / f;
+            f = nf;
+        }
+        if (need < 0.999) w = std::max(96.0, w * std::sqrt(need));
+        a.width = (int)w & ~1;
+        a.fps = std::floor(f * 10) / 10;
+        return a.width < (int)w0 - 1 || a.fps < f0 - 0.05;
+    }
+
+    // Animate, then with Discord-ready and a size limit, smaller until it fits (like video exports are fitted).
+    void AnimateFitted(const std::vector<Segment>& segs, const std::wstring& outPath, double bf, double span,
+                       const std::wstring& msg, Cancel* ct) const {
+        AnimSize size = AnimRequested();
+        Animate(segs, outPath, size, bf, span, msg, ct);
+        long long limit = s.discordReady ? LimitBytes(s) : 0;
+        for (int attempt = 0; limit > 0 && FileSize(outPath) > limit && attempt < 6; attempt++) {
+            double ratio = limit * 0.92 / (double)FileSize(outPath);
+            if (!ShrinkAnim(size, ratio)) break;
+            ff::AddLog(L"Animation over the size limit; trying " + I(size.width) + L" px wide, " + Num(size.fps) + L" fps");
+            Animate(segs, outPath, size, bf, span, msg + L" (fitting the size limit)", ct);
+        }
+    }
+
+    void Animate(const std::vector<Segment>& segs, const std::wstring& outPath, const AnimSize& size, double bf,
+                 double span, const std::wstring& msg, Cancel* ct) const {
         std::vector<StreamInfo> kept = KeptStreams();
         if (kept.empty()) throw EditError(L"There's no video to make an animation from");
         const StreamInfo& v = kept[0];
@@ -732,11 +793,9 @@ struct Exporter::Impl {
         for (size_t i = 0; i < segs.size(); i++) graph += L"[p" + I(i) + L"]";
         graph += L"concat=n=" + I(segs.size()) + L":v=1:a=0";
         if (speed != 1) graph += L",setpts=PTS/" + Num(speed);
-        double fps = s.animFps > 0 ? s.animFps : 15;
-        if (v.fps > 0) fps = std::min(fps, v.fps * speed);
+        const double fps = size.fps;
+        const int width = size.width;
         graph += L",fps=" + Num(fps);
-        int shown = ((rotation >= 0 ? rotation : v.rotation) % 180) != 0 ? v.height : v.width;
-        int width = s.animWidth > 0 && (shown <= 0 || s.animWidth < shown) ? s.animWidth : 0;
         if (width > 0) graph += L",scale=" + I(width) + L":-1:flags=lanczos";
 
         const wchar_t* name;
@@ -1134,18 +1193,18 @@ struct Exporter::Impl {
             sum += g.Duration();
             longest = std::max(longest, g.Duration());
         }
-        if (Animated(OutExt())) {  // re-encoded from the picture: frame-exact, no size fitting
+        if (Animated(OutExt())) {  // re-encoded from the picture: frame-exact, fitted to the size limit like video
             transcode = true;
             if (merged) {
                 std::wstring outPath = OutName(s.mergeTemplate, nullptr, 0, 1);
-                Animate(segs, outPath, 0, 1, L"Making the animation", ct);
+                AnimateFitted(segs, outPath, 0, 1, L"Making the animation", ct);
                 return {outPath};
             }
             std::vector<std::wstring> outputs;
             int n = (int)segs.size();
             for (int i = 0; i < n; i++) {
                 std::wstring path = OutName(s.nameTemplate, &segs[i], i + 1, n);
-                Animate({segs[i]}, path, (double)i / n, 1.0 / n, L"Segment " + I(i + 1) + L"/" + I(n), ct);
+                AnimateFitted({segs[i]}, path, (double)i / n, 1.0 / n, L"Segment " + I(i + 1) + L"/" + I(n), ct);
                 outputs.push_back(path);
             }
             return outputs;

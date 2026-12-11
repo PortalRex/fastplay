@@ -244,6 +244,13 @@ int main() {
         f.discordReady = true;
         f.nameTemplate = L"{name}-fmt-webm-discord-{n}";
         ExportCase("format webm discord", sm, sk, f, {ssegs[0]});
+        // Discord-ready with a 1 MB limit: an 11 s GIF at full size and 30 fps is several MB, so it is made smaller.
+        f.format = L"gif";
+        f.animWidth = 0;
+        f.animFps = 30;
+        f.discordSizeMB = 1;
+        f.nameTemplate = L"{name}-fmt-gif-fit-{n}";
+        ExportCase("format gif fitted to 1 MB", sm, sk, f, {Segment{0.5, 11.5}});
     } catch (const std::exception& e) {
         PrintError("speed", e);
     }
@@ -316,6 +323,10 @@ int main() {
         ExportCase("big keyframe 1200-1210", big, bk, s, one);
         s.cutMode = L"smart";
         ExportCase("big smart 1200.5-1210", big, bk, s, {Segment{1200.5, 1210}});
+        s.format = L"gif";  // real gameplay, 1440p60: 480 px / 15 fps comes out well over 10 MB, so it shrinks
+        s.discordReady = true;
+        s.discordSizeMB = 10;
+        ExportCase("big gif fitted to 10 MB", big, bk, s, {Segment{1200, 1210}});
     } catch (const std::exception& e) {
         PrintError("big", e);
     }
