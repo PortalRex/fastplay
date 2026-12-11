@@ -14,8 +14,9 @@
 
 namespace edit::dialogs {
 
-const wchar_t* const kFormats[] = {L"same", L"mp4", L"mkv", L"mov",  L"webm", L"ts",  L"m4a",
-                                   L"mka",  L"mp3", L"flac", L"wav", L"ogg",  L"opus", L"avi"};
+// Video containers, animations (GIF / WebP / APNG, made from the picture), then sound-only formats.
+const wchar_t* const kFormats[] = {L"same", L"mp4", L"mkv", L"mov",  L"webm", L"ts",  L"avi", L"gif",  L"webp",
+                                   L"apng", L"m4a", L"mka", L"mp3",  L"flac", L"wav", L"ogg", L"opus"};
 const int kFormatCount = (int)(sizeof kFormats / sizeof kFormats[0]);
 
 namespace detail {
@@ -37,7 +38,7 @@ enum : WORD {
     kSegStart = 101, kSegEnd, kSegLabel, kSegTags, kSegInclude,
     kExpDir = 201, kExpBrowse, kExpMode, kExpFormat, kExpCut, kExpName, kExpMergeName, kExpSpeed, kExpSizeMB,
     kExpMeta, kExpChapters, kExpSegChapters, kExpNegTs, kExpFastStart, kExpDiscord, kExpVerify, kExpConfirm,
-    kExpOverwrite, kExpOverwriteWarn,
+    kExpOverwrite, kExpOverwriteWarn, kExpAnimWidth, kExpAnimFps,
     kSetDir = 301, kSetBrowse, kSetName, kSetMergeName, kSetSnap, kSetSeekSmall, kSetSeekLarge, kSetFrameJump,
     kSetNudge, kSetThumbs, kSetWave, kSetKeyframes, kSetAutoSave, kSetConfirm, kSetVerify, kSetMeta, kSetChapters,
     kSetSegChapters, kSetNegTs, kSetFastStart, kSetDiscord, kSetCopyClip,
@@ -705,7 +706,7 @@ struct ExportDlg : Dialog {
 
     static std::vector<uint8_t> Layout(int segCount, bool withOverwrite) {
         Form f(340, {L"Output folder", L"Mode", L"Format", L"Cut mode", L"File name", L"Merged name", L"Speed ×",
-                     L"Size limit (MB)"});
+                     L"GIF/WebP width", L"GIF/WebP fps", L"Size limit (MB)"});
         f.Folder(kExpDir, kExpBrowse, L"Output folder");
         f.Combo(kExpMode, L"Mode");
         f.Combo(kExpFormat, L"Format");
@@ -715,6 +716,8 @@ struct ExportDlg : Dialog {
         f.Gap(-3);
         f.Hint(L"Tokens: {name} {n} {label} {start} {end}");
         f.Edit(kExpSpeed, L"Speed ×", 40, L"1 = unchanged; other speeds retime video and audio (audio re-encoded)");
+        f.Edit(kExpAnimWidth, L"GIF/WebP width", 40, L"px, 0 = the video's own (GIF, WebP and APNG only)");
+        f.Edit(kExpAnimFps, L"GIF/WebP fps", 40, L"frames per second, 1-50");
         f.Gap(2);
         f.CheckRow({{kExpMeta, L"Preserve metadata"}, {kExpChapters, L"Preserve chapters"}});
         f.Check(kExpSegChapters, L"Create chapters from segments (merge)");
@@ -780,6 +783,8 @@ struct ExportDlg : Dialog {
         SetText(d, kExpName, s->nameTemplate);
         SetText(d, kExpMergeName, s->mergeTemplate);
         SetText(d, kExpSpeed, speed && *speed > 0 ? Num(*speed) : L"1");
+        SetText(d, kExpAnimWidth, std::to_wstring(s->animWidth));
+        SetText(d, kExpAnimFps, std::to_wstring(s->animFps));
         Check(d, kExpMeta, s->preserveMetadata);
         Check(d, kExpChapters, s->preserveChapters);
         Check(d, kExpSegChapters, s->chaptersFromSegments);
@@ -831,7 +836,20 @@ struct ExportDlg : Dialog {
             *bad = kExpSizeMB;
             return false;
         }
+        int animWidth = 0, animFps = 0;
+        if (!ParseInt(GetText(d, kExpAnimWidth), &animWidth) || animWidth < 0 || (animWidth > 0 && animWidth < 16)) {
+            *error = L"GIF/WebP width must be 16 pixels or more (0 = the video's own width).";
+            *bad = kExpAnimWidth;
+            return false;
+        }
+        if (!ParseInt(GetText(d, kExpAnimFps), &animFps) || animFps < 1 || animFps > 50) {
+            *error = L"GIF/WebP fps must be a whole number from 1 to 50.";
+            *bad = kExpAnimFps;
+            return false;
+        }
         if (speed) *speed = sp;
+        s->animWidth = animWidth;
+        s->animFps = animFps;
         s->outDir = Trim(GetText(d, kExpDir));
         s->merge = ComboIndex(d, kExpMode) == 1;
         s->format = kFormats[std::min(ComboIndex(d, kExpFormat), kFormatCount - 1)];

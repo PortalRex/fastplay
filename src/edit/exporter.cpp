@@ -5,6 +5,8 @@
 #include "segio.h"
 #include <objbase.h>
 #include <algorithm>
+#include <map>
+#include <mutex>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -62,7 +64,67 @@ std::vector<std::wstring> AudioCodecFor(std::wstring ext) {
     if (ext == L".mp3") return {L"-c:a", L"libmp3lame", L"-b:a", L"192k"};
     if (ext == L".flac" || ext == L".mka") return {L"-c:a", L"flac"};
     if (ext == L".wav") return {L"-c:a", L"pcm_s16le"};
+    if (ext == L".avi") return {L"-c:a", L"libmp3lame", L"-b:a", L"192k"};
     return {L"-c:a", L"aac", L"-b:a", L"192k"};
+}
+
+// Animations: made from the picture alone (no sound), sized and paced by anim_width / anim_fps.
+const std::initializer_list<const wchar_t*> kAnimated = {L".gif", L".webp", L".apng"};
+// Sound-only containers: the picture is left out (cover art stays where the format has a place for it).
+const std::initializer_list<const wchar_t*> kSoundOnly = {L".m4a", L".mka", L".mp3", L".flac", L".wav", L".ogg", L".opus"};
+
+bool Animated(const std::wstring& ext) { return OneOf(util::Lower(ext), kAnimated); }
+bool SoundOnly(const std::wstring& ext) { return OneOf(util::Lower(ext), kSoundOnly); }
+
+// Whether a stream can go into the container as it is. Pairs not listed are allowed, as before (ffmpeg says so
+// when one doesn't work); the strict ones are those a copy is known to fail or not play in.
+bool CopyFits(const std::wstring& extIn, const StreamInfo& st) {
+    const std::wstring ext = util::Lower(extIn);
+    const std::string& c = st.codec;
+    const bool pcm = c.rfind("pcm_", 0) == 0;
+    if (st.type == "video") {
+        if (ext == L".webm") return OneOf(c, {"vp8", "vp9", "av1"});
+        if (ext == L".ts") return OneOf(c, {"h264", "hevc", "mpeg2video", "mpeg1video"});
+        if (Mp4Like(ext)) return !OneOf(c, {"vp8", "theora", "wmv1", "wmv2", "wmv3", "vc1", "flv1", "rv30", "rv40"});
+        return true;
+    }
+    if (st.type == "audio") {
+        if (ext == L".webm") return OneOf(c, {"opus", "vorbis"});
+        if (ext == L".mp3") return c == "mp3";
+        if (ext == L".flac") return c == "flac";
+        if (ext == L".wav") return pcm;
+        if (ext == L".opus") return c == "opus";
+        if (ext == L".ogg") return OneOf(c, {"vorbis", "opus", "flac"});
+        if (ext == L".m4a") return OneOf(c, {"aac", "alac"});
+        if (ext == L".ts") return OneOf(c, {"aac", "mp3", "mp2", "ac3", "eac3", "opus"});
+        if (ext == L".mp4" || ext == L".m4v") return !pcm && !OneOf(c, {"vorbis", "wmav2", "cook"});
+        if (ext == L".avi") return pcm || OneOf(c, {"mp3", "mp2", "ac3", "aac"});
+        return true;
+    }
+    return true;
+}
+
+// Whether ffmpeg can open this encoder here: a tiny test encode, once per encoder (GPU encoders need a GPU with them).
+bool EncoderWorks(const wchar_t* encoder) {
+    static std::mutex mu;
+    static std::map<std::wstring, bool> known;
+    {
+        std::lock_guard<std::mutex> l(mu);
+        auto it = known.find(encoder);
+        if (it != known.end()) return it->second;
+    }
+    bool ok = false;
+    try {
+        Cancel never;
+        ok = ff::Run(ff::Ffmpeg(), {L"-v", L"error", L"-f", L"lavfi", L"-i", L"color=black:s=256x256:d=0.2", L"-c:v",
+                                    encoder, L"-f", L"null", L"-"},
+                     &never, {}, {}, false)
+                 .code == 0;
+    } catch (...) {
+    }
+    std::lock_guard<std::mutex> l(mu);
+    known[encoder] = ok;
+    return ok;
 }
 
 std::wstring W(const std::string& s) { return util::Wide(s); }
@@ -232,9 +294,19 @@ bool HasVideo(const MediaInfo& m, const std::vector<int>& streams) {
     return false;
 }
 
-// Video that plays in Discord everywhere: 8-bit 4:2:0 H.264.
-bool DiscordPlays(const StreamInfo& v) {
+// Video that plays in Discord everywhere: 8-bit 4:2:0 H.264, or VP8/VP9 in WebM.
+bool DiscordPlays(const StreamInfo& v, const std::wstring& ext) {
+    if (util::Lower(ext) == L".webm" && OneOf(v.codec, {"vp8", "vp9"})) return true;
     return v.codec == "h264" && (v.pixFmt == "yuv420p" || v.pixFmt == "yuvj420p" || v.pixFmt.empty());
+}
+
+// The output extension. Discord-ready turns video into MP4 (or MOV, what Discord embeds), except where the format
+// was chosen for what it is: WebM (Discord plays it), animations and sound-only files.
+std::wstring OutExtFor(const MediaInfo& m, const EditSettings& s, const std::vector<int>& streams) {
+    std::wstring chosen = s.format == L"same" ? Ext(m.path) : L"." + s.format;
+    bool keep = util::Lower(chosen) == L".webm" || Animated(chosen) || SoundOnly(chosen);
+    if (s.discordReady && HasVideo(m, streams) && !keep) return s.format == L"mov" ? L".mov" : L".mp4";
+    return chosen;
 }
 
 long long LimitBytes(const EditSettings& s) { return s.discordSizeMB > 0 ? s.discordSizeMB * 1000000LL : 0; }
@@ -295,20 +367,64 @@ struct Exporter::Impl {
 
     bool Kept(int index) const { return std::count(streams.begin(), streams.end(), index) > 0; }
 
-    std::wstring OutExt() const {
-        if (s.discordReady && HasVideo(m, streams)) return s.format == L"mov" ? L".mov" : L".mp4";  // what Discord embeds
-        return s.format == L"same" ? Ext(m.path) : L"." + s.format;
-    }
+    std::wstring OutExt() const { return OutExtFor(m, s, streams); }
 
     bool IsMp4() const { return Mp4Like(OutExt()); }
 
-    // Streams that the chosen container can actually take.
+    // Streams that the chosen container can actually take: only the picture in an animation, no picture (but cover
+    // art) in sound-only files, no subtitles where they can't go.
     std::vector<StreamInfo> KeptStreams() const {
-        bool mp4 = IsMp4();
+        const std::wstring ext = util::Lower(OutExt());
+        const bool mp4 = Mp4Like(ext);
         std::vector<StreamInfo> r;
-        for (auto& st : m.streams)
-            if (Kept(st.index) && !(mp4 && st.type == "subtitle" && OneOf(st.codec, kBitmapSubs))) r.push_back(st);
+        for (auto& st : m.streams) {
+            if (!Kept(st.index)) continue;
+            if (Animated(ext)) {
+                if (st.type == "video" && !st.isCoverArt && r.empty()) r.push_back(st);
+                continue;
+            }
+            if (SoundOnly(ext)) {
+                bool cover = st.isCoverArt && OneOf(ext, {L".mp3", L".flac", L".m4a", L".mka"});
+                if (st.type == "video" && !cover) continue;
+                if (st.type == "subtitle" && ext != L".mka") continue;
+            }
+            if (st.type == "subtitle" && OneOf(st.codec, kBitmapSubs) && (mp4 || ext == L".webm")) continue;
+            if (st.type == "subtitle" && (ext == L".ts" || ext == L".avi")) continue;
+            r.push_back(st);
+        }
         return r;
+    }
+
+    // The picture can't be copied into the chosen container (H.264 into WebM...): the export re-encodes it.
+    bool PictureNeedsEncode() const {
+        const std::wstring ext = OutExt();
+        if (Animated(ext)) return false;  // animations have their own path
+        for (auto& st : KeptStreams())
+            if (st.type == "video" && !st.isCoverArt && !CopyFits(ext, st)) return true;
+        return false;
+    }
+
+    // Some sound can't be copied into the chosen container (AAC into MP3...): those tracks are re-encoded.
+    bool SoundNeedsEncode() const {
+        const std::wstring ext = OutExt();
+        for (auto& st : KeptStreams())
+            if (st.type == "audio" && !CopyFits(ext, st)) return true;
+        return false;
+    }
+
+    // -c:a:N for each audio track the container can't take as it is.
+    static Args ConvertSound(const std::wstring& ext, const std::vector<StreamInfo>& sts) {
+        Args a, codec = AudioCodecFor(ext);
+        int n = 0;
+        for (auto& st : sts) {
+            if (st.type != "audio") continue;
+            if (!CopyFits(ext, st)) {
+                Add(a, {L"-c:a:" + I(n), codec[1]});
+                if (codec.size() > 3) Add(a, {L"-b:a:" + I(n), codec[3]});
+            }
+            n++;
+        }
+        return a;
     }
 
     bool ReencodeAudio() const {
@@ -388,9 +504,11 @@ struct Exporter::Impl {
         Args a = maps;
         Add(a, {L"-c", L"copy"});
         if (hasTextSubs && Mp4Like(ext)) Add(a, {L"-c:s", L"mov_text"});
+        if (hasTextSubs && util::Lower(ext) == L".webm") Add(a, {L"-c:s", L"webvtt"});
         Add(a, HevcTag(ext));
-        Args retimed = AudioSpeed(ext, sts);
+        Args retimed = AudioSpeed(ext, sts), converted = ConvertSound(ext, sts);
         if (!retimed.empty()) Add(a, retimed);
+        else if (!converted.empty()) Add(a, converted);
         else if (ReencodeAudio()) Add(a, {L"-c:a", L"aac", L"-b:a", L"160k"});
         // A copied FLAC stream keeps the source's STREAMINFO (total length), so a 5 s cut claimed the whole song.
         // Re-encoding FLAC is lossless and fast, and writes the right header.
@@ -523,27 +641,61 @@ struct Exporter::Impl {
         double gop = (fpsCap > 0 ? fpsCap : v->fps > 0 ? v->fps : 30) * 2;
         Add(tail, {L"-fps_mode", fpsCap > 0 ? L"cfr" : L"passthrough", L"-g", I((long long)RoundEven(gop))});
         // Audio is re-encoded too: copied audio would start at the packet before the cut, hidden by an edit list that
-        // merging ignores (half a second of extra sound). AAC encoding is nearly free next to the video.
+        // merging ignores (half a second of extra sound). Encoding it is nearly free next to the video.
+        const std::wstring ext = util::Lower(Ext(outPath));
+        const bool webm = ext == L".webm";
         if (hasAudio && speed != 1) Add(tail, {L"-filter:a", Atempo(speed)});
-        if (hasAudio) Add(tail, {L"-c:a", L"aac", L"-b:a", L"192k"});
-        if (hasSubs) Add(tail, {L"-c:s", L"mov_text"});
+        if (hasAudio) Add(tail, Mp4Like(ext) ? Args{L"-c:a", L"aac", L"-b:a", L"192k"} : AudioCodecFor(ext));
+        if (hasSubs) Add(tail, {L"-c:s", Mp4Like(ext) ? L"mov_text" : webm ? L"webvtt" : L"copy"});
         Add(tail, {L"-map_metadata", s.preserveMetadata ? L"0" : L"-1", L"-map_chapters", s.preserveChapters ? L"0" : L"-1"});
         Add(tail, FastStartFor(true, Ext(outPath), dur, kept));
         tail.push_back(outPath);
         std::wstring size = pickH > 0 ? L" " + I(pickH) + L"p" : L"";
-        std::wstring label = msg + L" (H.264" + size + (fpsCap > 0 ? L" 30fps" : L"") + L")";
+        auto label = [&](const wchar_t* codec) {
+            return msg + L" (" + codec + size + (fpsCap > 0 ? L" 30fps" : L"") + L")";
+        };
+        auto budget = [&](Args& a) {  // the size limit's bitrate, when there is one
+            Add(a, {L"-b:v", I(videoBps), L"-maxrate", I(videoBps * 3 / 2), L"-bufsize", I(videoBps * 2)});
+        };
 
-        if (NvencAvailable()) {
+        // The encoders for the container: WebM gets AV1 on the GPU, or VP9 (always VP9 for Discord, which surely plays
+        // it); everything else H.264 on the GPU or x264.
+        Args gpu, cpu;
+        const wchar_t *gpuName = L"", *cpuName = L"";
+        if (webm) {
+            if (!s.discordReady && EncoderWorks(L"av1_nvenc")) {
+                gpu = {L"-c:v", L"av1_nvenc", L"-preset", L"p5", L"-tune", L"hq", L"-rc", L"vbr"};
+                if (videoBps > 0) budget(gpu);
+                else Add(gpu, {L"-cq", L"30", L"-b:v", L"0"});
+                Add(gpu, {L"-pix_fmt", L"yuv420p"});
+                gpuName = L"AV1";
+            }
+            cpu = {L"-c:v", L"libvpx-vp9", L"-deadline", L"good", L"-cpu-used", L"4", L"-row-mt", L"1"};
+            if (videoBps > 0) budget(cpu);
+            else Add(cpu, {L"-crf", L"32", L"-b:v", L"0"});
+            Add(cpu, {L"-pix_fmt", L"yuv420p"});
+            cpuName = L"VP9";
+        } else {
+            if (NvencAvailable()) {
+                gpu = {L"-c:v", L"h264_nvenc", L"-preset", videoBps > 0 ? L"p5" : L"p4", L"-tune", L"hq", L"-rc", L"vbr"};
+                if (videoBps > 0) budget(gpu);
+                else Add(gpu, {L"-cq", L"21", L"-b:v", L"0"});
+                Add(gpu, {L"-profile:v", L"high", L"-pix_fmt", L"yuv420p"});
+                gpuName = L"H.264";
+            }
+            cpu = {L"-c:v", L"libx264", L"-preset", L"faster"};
+            if (videoBps > 0) budget(cpu);
+            else Add(cpu, {L"-crf", L"20"});
+            Add(cpu, {L"-profile:v", L"high", L"-pix_fmt", L"yuv420p"});
+            cpuName = L"H.264";
+        }
+
+        if (!gpu.empty()) {
             try {
                 Args g = input;
-                if (videoBps > 0)
-                    Add(g, {L"-c:v", L"h264_nvenc", L"-preset", L"p5", L"-tune", L"hq", L"-rc", L"vbr", L"-b:v", I(videoBps),
-                            L"-maxrate", I(videoBps * 3 / 2), L"-bufsize", I(videoBps * 2)});
-                else
-                    Add(g, {L"-c:v", L"h264_nvenc", L"-preset", L"p4", L"-tune", L"hq", L"-rc", L"vbr", L"-cq", L"21", L"-b:v", L"0"});
-                Add(g, {L"-profile:v", L"high", L"-pix_fmt", L"yuv420p"});
+                Add(g, gpu);
                 Add(g, tail);
-                RunFf(g, dur, bf, span, label + L" on GPU", ct);
+                RunFf(g, dur, bf, span, label(gpuName) + L" on GPU", ct);
                 return;
             } catch (const Cancelled&) {
                 throw;
@@ -552,14 +704,63 @@ struct Exporter::Impl {
             }
         }
         Args c = input;
-        if (videoBps > 0)
-            Add(c, {L"-c:v", L"libx264", L"-preset", L"faster", L"-b:v", I(videoBps), L"-maxrate", I(videoBps * 3 / 2),
-                    L"-bufsize", I(videoBps * 2)});
-        else
-            Add(c, {L"-c:v", L"libx264", L"-preset", L"faster", L"-crf", L"20"});
-        Add(c, {L"-profile:v", L"high", L"-pix_fmt", L"yuv420p"});
+        Add(c, cpu);
         Add(c, tail);
-        RunFf(c, dur, bf, span, label, ct);
+        RunFf(c, dur, bf, span, label(cpuName), ct);
+    }
+
+    // GIF / animated WebP / APNG from one or more segments (merged into one animation): every segment is its own
+    // input (a fast seek each), joined by the concat filter, then paced (anim_fps) and sized (anim_width) before the
+    // encoder. GIF gets a palette made for the clip (only 256 colours), dithered.
+    void Animate(const std::vector<Segment>& segs, const std::wstring& outPath, double bf, double span,
+                 const std::wstring& msg, Cancel* ct) const {
+        std::vector<StreamInfo> kept = KeptStreams();
+        if (kept.empty()) throw EditError(L"There's no video to make an animation from");
+        const StreamInfo& v = kept[0];
+        const std::wstring ext = util::Lower(Ext(outPath));
+        Args a = Head();
+        double total = 0;
+        for (auto& g : segs) {
+            if (rotation >= 0) Add(a, {L"-display_rotation:v", Num(-rotation)});
+            Add(a, {L"-ss", Num(g.start), L"-t", Num(g.Duration())});
+            Add(a, SrcIn(m));
+            total += g.Duration();
+        }
+        std::wstring graph;
+        for (size_t i = 0; i < segs.size(); i++)
+            graph += L"[" + I(i) + L":" + I(v.index) + L"]setpts=PTS-STARTPTS[p" + I(i) + L"];";
+        for (size_t i = 0; i < segs.size(); i++) graph += L"[p" + I(i) + L"]";
+        graph += L"concat=n=" + I(segs.size()) + L":v=1:a=0";
+        if (speed != 1) graph += L",setpts=PTS/" + Num(speed);
+        double fps = s.animFps > 0 ? s.animFps : 15;
+        if (v.fps > 0) fps = std::min(fps, v.fps * speed);
+        graph += L",fps=" + Num(fps);
+        int shown = ((rotation >= 0 ? rotation : v.rotation) % 180) != 0 ? v.height : v.width;
+        int width = s.animWidth > 0 && (shown <= 0 || s.animWidth < shown) ? s.animWidth : 0;
+        if (width > 0) graph += L",scale=" + I(width) + L":-1:flags=lanczos";
+
+        const wchar_t* name;
+        Args enc;
+        if (ext == L".gif") {
+            graph += L",split[s0][s1];[s0]palettegen=stats_mode=diff[pal];[s1][pal]paletteuse=dither=sierra2_4a:"
+                     L"diff_mode=rectangle[out]";
+            enc = {L"-c:v", L"gif", L"-loop", L"0", L"-f", L"gif"};
+            name = L"GIF";
+        } else if (ext == L".webp") {
+            graph += L",format=yuv420p[out]";
+            enc = {L"-c:v", L"libwebp_anim", L"-lossless", L"0", L"-quality", L"75", L"-compression_level", L"4",
+                   L"-loop", L"0", L"-f", L"webp"};
+            name = L"WebP";
+        } else {
+            graph += L",format=rgb24[out]";
+            enc = {L"-c:v", L"apng", L"-plays", L"0", L"-f", L"apng"};
+            name = L"APNG";
+        }
+        Add(a, {L"-filter_complex", graph, L"-map", L"[out]", L"-an", L"-sn", L"-dn", L"-map_metadata", L"-1"});
+        Add(a, enc);
+        a.push_back(outPath);
+        std::wstring detail = (width > 0 ? I(width) + L" px wide, " : std::wstring()) + Num(fps) + L" fps";
+        RunFf(a, total / speed, bf, span, msg + L" (" + name + L", " + detail + L")", ct);
     }
 
     // Containers without a seek index (MPEG-TS/PS, FLV, AVI, raw streams): ffmpeg's input seek can land after the
@@ -624,7 +825,7 @@ struct Exporter::Impl {
         return -1;
     }
 
-    void Cut(const Segment& seg, const std::wstring& outPath, const std::wstring& mode, double bf, double span,
+    void Cut(const Segment& seg, const std::wstring& outPath, std::wstring mode, double bf, double span,
              const std::wstring& msg, Cancel* ct) const {
         std::vector<StreamInfo> kept = KeptStreams();
         Args a = Head();
@@ -632,6 +833,10 @@ struct Exporter::Impl {
         double dur = seg.Duration() / speed;
         bool whole = seg.start <= 0.0005 && seg.end >= m.duration - 0.0005;
         int ki = LastKeyframeAtOrBefore(seg.start);
+        // Without a picture there's no keyframe to start at: sound-only files are cut where the segment starts.
+        const bool picture =
+            std::any_of(kept.begin(), kept.end(), [](auto& st) { return st.type == "video" && !st.isCoverArt; });
+        if (!picture) mode = L"exact";
         if (whole) {
             Add(a, SrcIn(m));
         } else if (speed != 1) {
@@ -640,7 +845,7 @@ struct Exporter::Impl {
             // first inside for a normal cut), so the decoded audio starts with the video: a later audio start left a
             // gap that merging turned into a shift. A hair past the keyframe, so rounding can't seek to the one before.
             double from = seg.start;
-            int k = mode == L"exact" ? FirstKeyframeAtOrAfter(seg.start) : ki;
+            int k = !picture ? -1 : mode == L"exact" ? FirstKeyframeAtOrAfter(seg.start) : ki;
             if (k >= 0 && keyframes[k] < seg.end) from = keyframes[k] + 0.0005;
             Add(a, {L"-ss", Num(from)});
             Add(a, SrcIn(m));
@@ -705,7 +910,8 @@ struct Exporter::Impl {
     std::wstring CutModeUsed() const {
         if (s.cutMode != L"smart") return s.cutMode;
         const StreamInfo* v = m.Video();
-        bool smart = v && (v->codec == "h264" || v->codec == "hevc") && Kept(v->index) && speed == 1;
+        bool smart = v && (v->codec == "h264" || v->codec == "hevc") && Kept(v->index) && speed == 1 &&
+                     !SoundNeedsEncode();
         return smart ? s.cutMode : L"keyframe";
     }
 
@@ -717,7 +923,7 @@ struct Exporter::Impl {
         const wchar_t* enc = !v ? nullptr : v->codec == "h264" ? L"libx264" : v->codec == "hevc" ? L"libx265" : nullptr;
         int ki = FirstKeyframeAtOrAfter(seg.start);
         double kf = ki >= 0 ? keyframes[ki] : 1e300;
-        if (!v || !enc || !Kept(v->index) || speed != 1 || std::abs(kf - seg.start) < 0.002) {
+        if (!v || !enc || !Kept(v->index) || speed != 1 || SoundNeedsEncode() || std::abs(kf - seg.start) < 0.002) {
             if (!enc && v) ff::AddLog(L"Smart cut does not support " + W(v->codec) + L"; using a keyframe cut.");
             Cut(seg, outPath, L"keyframe", bf, span, msg, ct);
             return;
@@ -928,6 +1134,22 @@ struct Exporter::Impl {
             sum += g.Duration();
             longest = std::max(longest, g.Duration());
         }
+        if (Animated(OutExt())) {  // re-encoded from the picture: frame-exact, no size fitting
+            transcode = true;
+            if (merged) {
+                std::wstring outPath = OutName(s.mergeTemplate, nullptr, 0, 1);
+                Animate(segs, outPath, 0, 1, L"Making the animation", ct);
+                return {outPath};
+            }
+            std::vector<std::wstring> outputs;
+            int n = (int)segs.size();
+            for (int i = 0; i < n; i++) {
+                std::wstring path = OutName(s.nameTemplate, &segs[i], i + 1, n);
+                Animate({segs[i]}, path, (double)i / n, 1.0 / n, L"Segment " + I(i + 1) + L"/" + I(n), ct);
+                outputs.push_back(path);
+            }
+            return outputs;
+        }
         transcode = NeedsReencode(m, s, streams, (merged ? sum : longest) / speed);
         long long limit = LimitBytes(s);
         if (merged) {
@@ -999,7 +1221,7 @@ struct Exporter::Impl {
             // a normal cut's video only starts at the next keyframe.
             double early = 0, late = 0;
             for (auto& g : group) {
-                if (transcode) continue;  // re-encoded: frame-exact
+                if (transcode || !wantVideo) continue;  // re-encoded, or sound only: exact
                 if (CutModeUsed() == L"keyframe") {
                     int k = LastKeyframeAtOrBefore(g.start);
                     if (k >= 0) early += g.start - keyframes[k] + DtsMargin(k);
@@ -1009,7 +1231,8 @@ struct Exporter::Impl {
                 }
             }
             double len = o.MediaDuration(), slack = 0.25 + 0.1 * group.size();
-            if (len < expected - late / speed - slack || len > expected + early / speed + slack)
+            bool unknown = Animated(Ext(outs[i])) && len < 0.05;  // ffprobe can't time animated WebP / APNG
+            if (!unknown && (len < expected - late / speed - slack || len > expected + early / speed + slack))
                 issues.push_back(name + L": " + Fixed(len, 2) + L"s long, expected about " + Fixed(expected + early / speed, 2) + L"s");
 
             const StreamInfo* ov = o.Video();
@@ -1019,7 +1242,7 @@ struct Exporter::Impl {
             int got = (int)std::count_if(o.streams.begin(), o.streams.end(), isAv);
             bool reported = (wantVideo && !ov) || (wantAudio && !o.Audio());
             if (got < want && !reported) issues.push_back(name + L": " + I(got) + L" of " + I(want) + L" tracks");
-            if (s.discordReady && ov && !DiscordPlays(*ov))
+            if (s.discordReady && ov && !Animated(Ext(outs[i])) && !DiscordPlays(*ov, Ext(outs[i])))
                 issues.push_back(name + L": video is " + W(ov->codec) + L" (" + W(ov->pixFmt) + L"), which Discord may not play");
             if (s.discordReady && limit > 0 && size > limit)
                 issues.push_back(name + L": " + Fixed(size / 1e6, 1) + L" MB, over the " + I(s.discordSizeMB) + L" MB upload limit");
@@ -1037,13 +1260,16 @@ Exporter::Exporter(const MediaInfo& m, const EditSettings& s, std::vector<int> s
 // Whether a Discord-ready export of 'seconds' has to re-encode the video: the codec won't play, or a lossless copy
 // would be over the size limit.
 bool Exporter::NeedsReencode(const MediaInfo& m, const EditSettings& s, const std::vector<int>& streams, double seconds) {
-    if (!s.discordReady) return false;
+    const std::wstring ext = OutExtFor(m, s, streams);
+    if (Animated(ext) || SoundOnly(ext)) return false;  // animations are always made fresh; sound-only has no video
     const StreamInfo* v = nullptr;
     for (auto& st : m.streams)
         if (st.type == "video" && !st.isCoverArt && std::count(streams.begin(), streams.end(), st.index)) { v = &st; break; }
     if (!v) return false;
+    if (!CopyFits(ext, *v)) return true;  // e.g. H.264 into WebM
+    if (!s.discordReady) return false;
     long long limit = LimitBytes(s);
-    return !DiscordPlays(*v) || (limit > 0 && seconds * (double)std::max(m.bitRate, 1LL) / 8 > limit * 0.97);
+    return !DiscordPlays(*v, ext) || (limit > 0 && seconds * (double)std::max(m.bitRate, 1LL) / 8 > limit * 0.97);
 }
 
 std::vector<std::wstring> Exporter::Run(const std::vector<Segment>& segs, Cancel* ct) {

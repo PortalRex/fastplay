@@ -224,6 +224,26 @@ int main() {
         s.format = L"mov";
         s.nameTemplate = L"{name}-x0.25-{n}";
         ExportCase("speed mov x0.25", sm, sk, s, {ssegs[0]}, 0.25);
+
+        // ---- output formats: animations, WebM from H.264 (AV1 on the GPU, VP9 for Discord), sound-only files ----
+        EditSettings f = base;
+        f.cutMode = L"keyframe";
+        for (const wchar_t* fmt : {L"gif", L"webp", L"apng", L"webm", L"mp3", L"m4a", L"flac", L"wav", L"ogg",
+                                   L"opus", L"mka", L"ts", L"avi"}) {
+            f.format = fmt;
+            f.nameTemplate = std::wstring(L"{name}-fmt-") + fmt + L"-{n}";
+            std::string name = "format " + U(fmt);
+            ExportCase(name.c_str(), sm, sk, f, {ssegs[0]});
+        }
+        f.format = L"gif";
+        f.merge = true;
+        f.mergeTemplate = L"{name}-fmt-gif-merged";
+        ExportCase("format gif merged x2", sm, sk, f, ssegs, 2);
+        f.merge = false;
+        f.format = L"webm";
+        f.discordReady = true;
+        f.nameTemplate = L"{name}-fmt-webm-discord-{n}";
+        ExportCase("format webm discord", sm, sk, f, {ssegs[0]});
     } catch (const std::exception& e) {
         PrintError("speed", e);
     }

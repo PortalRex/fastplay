@@ -227,17 +227,21 @@ static void UnitTests(HWND owner) {
         Set(h, 206, L"   ");
         Set(h, 207, L"{name}-m");
         SendDlgItemMessageW(h, 203, CB_SETCURSEL, 1, 0);
-        SendDlgItemMessageW(h, 204, CB_SETCURSEL, 13, 0);
+        SendDlgItemMessageW(h, 204, CB_SETCURSEL, 7, 0);  // gif
+        Set(h, 220, L"8");  // GIF width: too small
+        EXPECT(!dd::OkForTest(h, &err) && err.find(L"16 pixels") != std::wstring::npos);
+        Set(h, 220, L"320");
+        Set(h, 221, L"12");
         SendDlgItemMessageW(h, 205, CB_SETCURSEL, 1, 0);
         CheckDlgButton(h, 210, BST_UNCHECKED);
         CheckDlgButton(h, 216, BST_UNCHECKED);
         CheckDlgButton(h, 217, BST_UNCHECKED);
         EXPECT(dd::OkForTest(h, &err));
         EXPECT(d.speed == 2.5 && d.s.discordSizeMB == 50 && d.s.outDir == L"D:\\out" && d.s.merge &&
-               d.s.format == L"avi" && d.s.cutMode == L"exact" && d.s.nameTemplate == L"{name}-{n}-{label}" &&
+               d.s.format == L"gif" && d.s.animWidth == 320 && d.s.animFps == 12 && d.s.cutMode == L"exact" && d.s.nameTemplate == L"{name}-{n}-{label}" &&
                d.s.mergeTemplate == L"{name}-m" && !d.s.preserveMetadata && !d.s.verifyOutputs &&
                !d.s.confirmExport && d.s.preserveChapters && d.s.discordReady);
-        EXPECT(edit::dialogs::kFormatCount == 14 && wcscmp(edit::dialogs::kFormats[0], L"same") == 0);
+        EXPECT(edit::dialogs::kFormatCount == 17 && wcscmp(edit::dialogs::kFormats[0], L"same") == 0);
         DestroyWindow(h);
     }
     // Settings

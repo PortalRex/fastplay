@@ -135,6 +135,8 @@ void EditSettings::Load(const Ini& ini) {
     verifyOutputs = GetBool(ini, L"verify_outputs", verifyOutputs);
     discordReady = GetBool(ini, L"discord_ready", discordReady);
     discordSizeMB = ini.GetInt(kSec, L"discord_size_mb", discordSizeMB);
+    animWidth = ini.GetInt(kSec, L"anim_width", animWidth);
+    animFps = ini.GetInt(kSec, L"anim_fps", animFps);
     copyToClipboard = GetBool(ini, L"copy_to_clipboard", copyToClipboard);
     sameDiskTipAnswered = GetBool(ini, L"same_disk_tip_answered", sameDiskTipAnswered);
     batchMode = ini.Get(kSec, L"batch_mode", batchMode);
@@ -157,6 +159,8 @@ void EditSettings::Load(const Ini& ini) {
     if (format.empty()) format = L"same";
     if (snapshotFormat.empty()) snapshotFormat = L"jpg";
     if (discordSizeMB < 0) discordSizeMB = 0;
+    if (animWidth < 0 || (animWidth > 0 && animWidth < 16)) animWidth = 480;
+    if (animFps < 1 || animFps > 50) animFps = 15;
     if (!(seekSmall > 0)) seekSmall = 1;
     if (!(seekLarge > 0)) seekLarge = 10;
     if (frameJump < 1) frameJump = 10;
@@ -181,6 +185,8 @@ void EditSettings::Save(Ini& ini) const {
     SetBool(ini, L"verify_outputs", verifyOutputs);
     SetBool(ini, L"discord_ready", discordReady);
     ini.Set(kSec, L"discord_size_mb", std::to_wstring(discordSizeMB));
+    ini.Set(kSec, L"anim_width", std::to_wstring(animWidth));
+    ini.Set(kSec, L"anim_fps", std::to_wstring(animFps));
     SetBool(ini, L"copy_to_clipboard", copyToClipboard);
     SetBool(ini, L"same_disk_tip_answered", sameDiskTipAnswered);
     ini.Set(kSec, L"batch_mode", batchMode);

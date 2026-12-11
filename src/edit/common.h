@@ -79,6 +79,8 @@ struct EditSettings {
     bool avoidNegativeTs = true, fastStart = true, confirmExport = true, verifyOutputs = true;
     bool discordReady = true;
     int discordSizeMB = 0;
+    int animWidth = 480;                     // GIF / WebP / APNG: width in px (0 = the video's own)
+    int animFps = 15;                        // ... and frames per second
     bool copyToClipboard = true;             // exported files go on the clipboard (Ctrl+V in Discord / Explorer)
     bool mixAudio = false;                   // FastPlay's mix_audio_tracks (not stored in [edit]; set per job)
     bool overwriteSource = false;            // per job, never stored: write one file next to the source (it replaces it)

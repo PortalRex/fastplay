@@ -126,6 +126,13 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
   templates, output folder, speed change (audio sped up to match, pitch kept), rotation override, metadata/chapters,
   fast start, **Discord-ready** (H.264 stays lossless; HEVC/AV1/10-bit re-encoded to H.264, fitted under 10 / 50 /
   500 MB or a custom limit), output verification, and the one-time "export to an SSD instead" tip when source and output share a hard disk.
+- **Export formats**: video containers (MP4, MKV, MOV, WebM, TS, AVI), animations (GIF, animated WebP, APNG) and
+  sound-only files (M4A, MKA, MP3, FLAC, WAV, OGG, Opus). Streams are copied whenever the container takes them; what
+  it can't take is converted: H.264 into WebM becomes AV1 on an NVIDIA GPU (VP9 without one, and always VP9 with
+  Discord-ready, which Discord surely plays), AAC into MP3 becomes MP3, and so on. Sound-only files leave the picture
+  out (cover art stays) and are cut exactly at the segment start. Animations are made from the picture alone at
+  `anim_width` (480 px, 0 = the video's own) and `anim_fps` (15), both in the Export dialog; merged segments become
+  one animation, GIF gets its own palette. WebP is usually about ten times smaller than GIF for gameplay.
 - **Overwrite the original** (File > *Export and overwrite the original...*, or the check box at the bottom of the
   Export dialog, which then shows a red warning): the included segments become one lossless file in the source's own
   format (no Discord re-encode, size limit or audio mix), written next to the source and checked, and only then put
