@@ -1,4 +1,5 @@
 #include "dialogs.h"
+#include "mediatypes.h"
 #include <commdlg.h>
 
 namespace {
@@ -93,15 +94,11 @@ bool InputBox(HWND owner, const wchar_t* title, const wchar_t* prompt, std::wstr
     return DialogBoxIndirectParamW(GetModuleHandleW(nullptr), b.Get(), owner, InputProc, (LPARAM)&st) == IDOK;
 }
 
-static const wchar_t kMediaFilter[] =
-    L"Media files\0*.mp4;*.m4v;*.mkv;*.webm;*.mov;*.avi;*.wmv;*.flv;*.ts;*.m2ts;*.mts;*.mpg;*.mpeg;*.vob;*.ogv;*.3gp;"
-    L"*.mp3;*.flac;*.wav;*.m4a;*.aac;*.ogg;*.opus;*.wma;*.mka\0All files\0*.*\0";
-
 std::wstring PickOpenFile(HWND owner, const std::wstring& initialDir) {
     wchar_t file[MAX_PATH * 4] = {};
     OPENFILENAMEW o = {sizeof o};
     o.hwndOwner = owner;
-    o.lpstrFilter = kMediaFilter;
+    o.lpstrFilter = mediatypes::OpenFilter();
     o.lpstrFile = file;
     o.nMaxFile = (DWORD)std::size(file);
     o.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
@@ -128,7 +125,7 @@ std::vector<std::wstring> PickOpenFiles(HWND owner, const std::wstring& initialD
     std::vector<wchar_t> buf(64 * 1024, 0);
     OPENFILENAMEW o = {sizeof o};
     o.hwndOwner = owner;
-    o.lpstrFilter = kMediaFilter;
+    o.lpstrFilter = mediatypes::OpenFilter();
     o.lpstrFile = buf.data();
     o.nMaxFile = (DWORD)buf.size();
     o.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();

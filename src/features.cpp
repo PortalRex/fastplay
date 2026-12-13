@@ -7,6 +7,7 @@
 #include "edit/ffrun.h"
 #include "edit/exporter.h"
 #include "edit/media.h"
+#include "mediatypes.h"
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -15,11 +16,6 @@
 #include <thread>
 
 namespace {
-
-const wchar_t* kProgId = L"FastPlay.Media";
-const wchar_t* kAssocExts[] = {L"mp4", L"m4v", L"mkv", L"webm", L"mov", L"avi", L"wmv", L"flv", L"ts", L"m2ts",
-                               L"mts", L"mpg", L"mpeg", L"vob", L"ogv", L"3gp", L"mp3", L"flac", L"wav", L"m4a",
-                               L"aac", L"ogg", L"opus", L"wma", L"mka"};
 
 struct Aspect { const wchar_t* label; const char* value; };
 const Aspect kAspects[] = {{L"Default", "no"}, {L"4:3", "4:3"}, {L"16:9", "16:9"}, {L"1.85:1", "1.85"},
@@ -114,7 +110,12 @@ void App::OpenFiles(const std::vector<std::wstring>& files, bool append) {
         }
         full.push_back(p);
     }
-    if (full.empty()) return;
+    size_t given = full.size();
+    full = mediatypes::ExpandPlaylists(full);  // an M3U / PLS / ASX / MPC-HC playlist adds its entries
+    if (full.empty()) {
+        if (given) mpvx::ShowText(mpv_, L"The playlist lists no files", 3000);
+        return;
+    }
     if (append && !plist_.empty()) {
         plist_.insert(plist_.end(), full.begin(), full.end());
         RefreshPlaylistWindow();
@@ -408,36 +409,64 @@ std::vector<std::pair<std::string, std::wstring>> App::AudioDevices() {
 
 // ------------------------------------------------------------------------------------------------ file types
 
-void App::SetAssociations(bool on) {
-    // Per-user only (HKCU): registers FastPlay as a handler and lists it under "Open with" and Default apps.
-    // Windows doesn't let programs make themselves the default; the Default apps page opens so you can pick it.
+namespace {
+
+// Bump when the registered types change: a registration made by an older build is then redone at start-up.
+const wchar_t kFileTypesVersion[] = L"2";
+
+struct ProgId { const wchar_t* id; const wchar_t* description; mediatypes::Kind kind; };
+const ProgId kProgIds[] = {{L"FastPlay.Media", L"FastPlay video file", mediatypes::Kind::Video},
+                           {L"FastPlay.Audio", L"FastPlay audio file", mediatypes::Kind::Audio},
+                           {L"FastPlay.Playlist", L"FastPlay playlist", mediatypes::Kind::Playlist}};
+
+void SetRegString(const std::wstring& key, const wchar_t* name, const std::wstring& val) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr)) return;
+    RegSetValueExW(k, name, 0, REG_SZ, (const BYTE*)val.c_str(), (DWORD)((val.size() + 1) * 2));
+    RegCloseKey(k);
+}
+
+std::wstring GetRegString(const std::wstring& key, const wchar_t* name) {
+    wchar_t buf[MAX_PATH * 4];
+    DWORD size = sizeof buf;
+    if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_REG_SZ, nullptr, buf, &size)) return L"";
+    return buf;
+}
+
+std::wstring ExePath() {
     wchar_t exe[MAX_PATH * 2];
-    GetModuleFileNameW(nullptr, exe, (DWORD)std::size(exe));
-    auto setStr = [](const std::wstring& key, const wchar_t* name, const std::wstring& val) {
-        HKEY k;
-        if (RegCreateKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr)) return;
-        RegSetValueExW(k, name, 0, REG_SZ, (const BYTE*)val.c_str(), (DWORD)((val.size() + 1) * 2));
-        RegCloseKey(k);
-    };
-    const std::wstring classes = L"Software\\Classes\\";
+    DWORD n = GetModuleFileNameW(nullptr, exe, (DWORD)std::size(exe));
+    return std::wstring(exe, n);
+}
+
+// Per-user only (HKCU): FastPlay as a handler for video, audio and playlist files, listed under "Open with" and in
+// Default apps. Removing also clears every type any version registered (the list only grows).
+void RegisterFileTypes(bool on) {
+    const std::wstring classes = L"Software\\Classes\\", caps = L"Software\\FastPlay\\Capabilities";
+    std::wstring exe = ExePath();
     if (on) {
         std::wstring cmd = Quote(exe) + L" \"%1\"";
-        setStr(classes + kProgId, nullptr, L"FastPlay media file");
-        setStr(classes + kProgId + L"\\DefaultIcon", nullptr, std::wstring(exe) + L",0");
-        setStr(classes + kProgId + L"\\shell\\open\\command", nullptr, cmd);
-        setStr(classes + L"Applications\\fastplay.exe\\shell\\open\\command", nullptr, cmd);
-        setStr(classes + L"Applications\\fastplay.exe", L"FriendlyAppName", L"FastPlay");
-        setStr(L"Software\\FastPlay\\Capabilities", L"ApplicationName", L"FastPlay");
-        setStr(L"Software\\FastPlay\\Capabilities", L"ApplicationDescription", L"Fast video player");
-        for (auto e : kAssocExts) {
-            std::wstring ext = std::wstring(L".") + e;
-            setStr(classes + ext + L"\\OpenWithProgids", kProgId, L"");
-            setStr(classes + L"Applications\\fastplay.exe\\SupportedTypes", ext.c_str(), L"");
-            setStr(L"Software\\FastPlay\\Capabilities\\FileAssociations", ext.c_str(), kProgId);
+        for (const auto& pid : kProgIds) {
+            std::wstring key = classes + pid.id;
+            SetRegString(key, nullptr, pid.description);
+            SetRegString(key + L"\\DefaultIcon", nullptr, exe + L",0");
+            SetRegString(key + L"\\shell\\open\\command", nullptr, cmd);
         }
-        setStr(L"Software\\RegisteredApplications", L"FastPlay", L"Software\\FastPlay\\Capabilities");
+        SetRegString(classes + L"Applications\\fastplay.exe\\shell\\open\\command", nullptr, cmd);
+        SetRegString(classes + L"Applications\\fastplay.exe", L"FriendlyAppName", L"FastPlay");
+        SetRegString(caps, L"ApplicationName", L"FastPlay");
+        SetRegString(caps, L"ApplicationDescription", L"Fast video player");
+        for (const auto& pid : kProgIds)
+            for (const auto& e : mediatypes::Exts(pid.kind, true)) {
+                std::wstring ext = L"." + e;
+                SetRegString(classes + ext + L"\\OpenWithProgids", pid.id, L"");
+                SetRegString(classes + L"Applications\\fastplay.exe\\SupportedTypes", ext.c_str(), L"");
+                SetRegString(caps + L"\\FileAssociations", ext.c_str(), pid.id);
+            }
+        SetRegString(L"Software\\FastPlay", L"FileTypesVersion", kFileTypesVersion);
+        SetRegString(L"Software\\RegisteredApplications", L"FastPlay", caps);
     } else {
-        RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kProgId).c_str());
+        for (const auto& pid : kProgIds) RegDeleteTreeW(HKEY_CURRENT_USER, (classes + pid.id).c_str());
         RegDeleteTreeW(HKEY_CURRENT_USER, (classes + L"Applications\\fastplay.exe").c_str());
         RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\FastPlay");
         HKEY k;
@@ -445,25 +474,43 @@ void App::SetAssociations(bool on) {
             RegDeleteValueW(k, L"FastPlay");
             RegCloseKey(k);
         }
-        for (auto e : kAssocExts) {
-            std::wstring key = classes + L"." + e + L"\\OpenWithProgids";
-            if (!RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_SET_VALUE, &k)) {
-                RegDeleteValueW(k, kProgId);
+        for (auto kind : {mediatypes::Kind::Video, mediatypes::Kind::Audio, mediatypes::Kind::Playlist,
+                          mediatypes::Kind::Archive})
+            for (const auto& e : mediatypes::Exts(kind, false)) {
+                std::wstring key = classes + L"." + e + L"\\OpenWithProgids";
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_SET_VALUE, &k)) continue;
+                for (const auto& pid : kProgIds) RegDeleteValueW(k, pid.id);
                 RegCloseKey(k);
             }
-        }
     }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
+}  // namespace
+
+void App::SetAssociations(bool on) {
+    // Windows doesn't let programs make themselves the default; the Default apps page opens so you can pick it.
+    RegisterFileTypes(on);
     if (on) {
         ShellExecuteW(hwnd_, L"open", L"ms-settings:defaultapps?registeredAppUser=FastPlay", nullptr, nullptr, SW_SHOWNORMAL);
         MessageBoxW(hwnd_,
-                    L"FastPlay is now listed under \"Open with\" for video and audio files.\n\n"
+                    L"FastPlay is now listed under \"Open with\" for video, audio and playlist files.\n\n"
                     L"To make it the default, pick FastPlay in the Default apps page that just opened "
                     L"(Windows only lets you set defaults yourself).",
                     L"File types", MB_ICONINFORMATION);
     } else {
         mpvx::ShowText(mpv_, L"File type registration removed");
     }
+}
+
+void App::RefreshFileTypes() {
+    // A registration from an older build lists fewer types: redo it quietly (no Default apps page), but only for the
+    // copy of FastPlay it points at, so a second copy elsewhere doesn't take it over. Test copies never touch it.
+    if (util::TestMode()) return;
+    std::wstring cmd = GetRegString(L"Software\\Classes\\FastPlay.Media\\shell\\open\\command", nullptr);
+    if (cmd.empty() || GetRegString(L"Software\\FastPlay", L"FileTypesVersion") == kFileTypesVersion) return;
+    if (util::Lower(cmd) != util::Lower(Quote(ExePath()) + L" \"%1\"")) return;
+    std::thread([] { RegisterFileTypes(true); }).detach();
 }
 
 // ------------------------------------------------------------------------------------------------ clips

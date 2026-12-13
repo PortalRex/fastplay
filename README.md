@@ -89,8 +89,19 @@ the pre-warm itself takes as long as the device libmpv would have created.
 - **Taskbar**: progress on the taskbar button and Previous / Play-Pause / Next buttons in its thumbnail (set up after
   the first frame, so COM never touches start-up).
 - **Open URL** (Ctrl+U) for direct media and stream URLs (no youtube-dl).
+- **File types**: MPC-HC's list (its `MediaFormats.cpp`), 118 extensions: video (AVI, MPEG/TS/M2TS, VOB, MKV/MK3D,
+  WebM, MP4/MOV/3GP, FLV, OGM, RealMedia, WMV/ASF, Bink, FLIC, IVF, AMV, MXF, DV, ...), audio (WAV, FLAC, MP3, AAC/M4A/
+  M4B, AIFF, AU, ALAC, APE, WavPack, TTA, TAK, Musepack, Opus, Ogg, WMA, AC-3/E-AC-3, DTS, AMR, CAF, DSF, ...), DVD
+  (`VIDEO_TS.IFO`) and Blu-ray folders (`index.bdmv`, `.mpls`), RAR archives, AviSynth scripts and playlists. The Open
+  dialog filters by group or format, and next/previous file steps through all of them. Left out because libmpv can't
+  play them: MIDI, Audio CD tracks (`.cda`), DirectShow Media (`.dsm`) and OptimFROG (`.ofr`).
+- **Playlists**: M3U/M3U8, PLS, ASX/WVX/WAX/WMX and MPC-HC's `.mpcpl` open as FastPlay's playlist (relative paths,
+  `file://` URLs, ANSI/UTF-8/UTF-16 text, playlists inside playlists). A cue sheet plays its audio file with the tracks
+  as chapters.
 - **Register as video player** (Tools menu): per-user registration so FastPlay shows under *Open with* and in
-  Windows' Default apps, where you can make it the default; *Remove file type registration* undoes it.
+  Windows' Default apps for video, audio and playlist files, where you can make it the default; *Remove file type
+  registration* undoes it. A registration from an older version is updated to the current list when FastPlay starts
+  (only for the copy it points at); new types still have to be picked as default in Default apps.
 - **Help → Keyboard shortcuts** (Ctrl+F1) lists every action with its keys; control-bar buttons have tooltips.
 
 ## Edit mode (FastCut built in)
@@ -273,7 +284,8 @@ Source map: `app.cpp` start-up, libmpv set-up, loading, events · `window.cpp` w
 fullscreen, tray · `controls.cpp` owner-drawn control bar and thumbnail popup · `mp4index.cpp` MP4 header index
 (ported from FastCut's `Mp4Index.cs`, extended for fragmented MP4) · `mkvindex.cpp` Matroska/WebM Cues index ·
 `thumbs.cpp` thumbnail decoder · `keys.cpp` actions and MPC-HC default bindings · `settings.cpp` ini, settings, resume store · `features.cpp` playlist,
-after playback, video/audio extras, taskbar, file types, clip and Discord-clip export, help · `dialogs.cpp` small dialogs.
+after playback, video/audio extras, taskbar, file types, clip and Discord-clip export, help · `dialogs.cpp` small dialogs · `mediatypes.cpp`
+file types and playlist files.
 `src/edit/` (Edit mode): `editor.cpp` layout, loading, jobs · `editactions.cpp` actions, keys, menus, segments, export
  and tools · `panel.cpp` flat buttons/strips · `timeline.cpp`, `segcards.cpp` (+ `uicanvas.h`) the two big controls ·
 `exporter.cpp` all cut modes, Discord, merge, verify, tools · `media.cpp` probe, keyframes, waveform · `ffrun.cpp`

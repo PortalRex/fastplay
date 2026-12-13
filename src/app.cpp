@@ -3,6 +3,7 @@
 #include "controls.h"
 #include "edit/editor.h"
 #include "edit/ffrun.h"
+#include "mediatypes.h"
 #include <algorithm>
 
 App* g_app = nullptr;
@@ -36,6 +37,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
         else if (a.rfind(L"--start=", 0) == 0) startOverride_ = _wtof(a.c_str() + 8);
         else if (!a.empty() && a[0] != L'-') files.push_back(a.find(L"://") != std::wstring::npos ? a : util::FullPath(a));
     }
+    files = mediatypes::ExpandPlaylists(files);  // an M3U / PLS / ASX / MPC-HC playlist plays as its entries
     std::wstring file = files.empty() ? L"" : files[0];
 
     iniPath_ = util::DataDir() + L"\\fastplay.ini";
@@ -77,6 +79,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
     util::TimingLog("window shown");
     initThread_ = std::thread(&App::InitThread, this);
     SetEvent(hwndReady_);
+    RefreshFileTypes();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -283,13 +286,26 @@ double App::PrepareOpen(const std::wstring& path) {
 }
 
 void App::IssueLoad(mpv_handle* h, const std::wstring& path, double start) {
-    std::string p = util::Utf8(path);
-    char opts[64] = "";
+    std::string p = util::Utf8(path), opts;
     // Resume at the keyframe before the saved position: an exact seek would first decode up to a whole GOP
     // (4 s / 250 frames in OBS recordings) before showing anything. hr-seek is back to normal after this file.
-    if (start > 0) snprintf(opts, sizeof opts, "start=%.3f,hr-seek=no", start);
+    if (start > 0) {
+        char b[64];
+        snprintf(b, sizeof b, "start=%.3f,hr-seek=no", start);
+        opts = b;
+    }
+    // A Blu-ray playlist (<disc>\BDMV\PLAYLIST\00800.mpls) plays through libbluray as bd://mpls/800 on its disc folder.
+    // (index.bdmv and DVD .ifo files libmpv opens by itself.)
+    if (mediatypes::ExtOf(path) == L"mpls") {
+        std::wstring dir = util::DirName(path), bdmv = util::DirName(dir);
+        if (util::Lower(util::FileName(dir)) == L"playlist" && util::Lower(util::FileName(bdmv)) == L"bdmv") {
+            std::string disc = util::Utf8(util::DirName(bdmv));
+            p = "bd://mpls/" + std::to_string(_wtoi(util::FileName(path).c_str()));
+            opts += (opts.empty() ? "" : ",") + std::string("bluray-device=%") + std::to_string(disc.size()) + "%" + disc;
+        }
+    }
     mpvx::SetFlag(h, "pause", false);
-    mpvx::Cmd(h, {"loadfile", p.c_str(), "replace", "-1", opts});
+    mpvx::Cmd(h, {"loadfile", p.c_str(), "replace", "-1", opts.c_str()});
 }
 
 void App::Open(const std::wstring& rawPath) {
@@ -353,19 +369,6 @@ void App::RetireThumbnails() {
     retiring_.emplace_back([t] { delete t; });
 }
 
-static bool IsMediaExt(const std::wstring& name) {
-    static const wchar_t* exts[] = {L"mp4", L"m4v", L"mkv", L"webm", L"mov", L"avi", L"wmv", L"flv", L"ts", L"m2ts",
-                                    L"mts", L"mpg", L"mpeg", L"vob", L"ogv", L"3gp", L"3g2", L"asf", L"rm", L"rmvb",
-                                    L"f4v", L"divx", L"hevc", L"h264", L"y4m", L"mp3", L"flac", L"wav", L"m4a", L"aac",
-                                    L"ogg", L"opus", L"wma", L"ac3", L"dts", L"mka", L"ape", L"wv", L"aiff", L"gif"};
-    size_t dot = name.find_last_of(L'.');
-    if (dot == std::wstring::npos) return false;
-    std::wstring e = util::Lower(name.substr(dot + 1));
-    for (auto x : exts)
-        if (e == x) return true;
-    return false;
-}
-
 void App::StepFile(int dir) {
     if (path_.empty()) return;
     std::wstring folder = util::DirName(path_);
@@ -376,7 +379,7 @@ void App::StepFile(int dir) {
     if (f != INVALID_HANDLE_VALUE) {
         do {
             // ".fastcut-…" are an export's temporary pieces (written next to the output, deleted when it ends).
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsMediaExt(fd.cFileName) &&
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && mediatypes::IsMedia(fd.cFileName) &&
                 wcsncmp(fd.cFileName, L".fastcut-", 9) != 0)
                 names.push_back(fd.cFileName);
         } while (FindNextFileW(f, &fd));

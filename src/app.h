@@ -177,6 +177,7 @@ private:
     void AdjustColor(const char* prop, int delta);
     std::vector<std::pair<std::string, std::wstring>> AudioDevices();
     void SetAssociations(bool on);
+    void RefreshFileTypes();  // redo an older build's Explorer registration with the current type list
     void SaveClip();                                                  // asks for the output name
     void StartClip(const std::wstring& out, const std::wstring& ffmpeg); // runs ffmpeg -c copy on the A-B range
     std::wstring FindFfmpeg();
