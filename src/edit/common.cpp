@@ -138,6 +138,7 @@ void EditSettings::Load(const Ini& ini) {
     animWidth = ini.GetInt(kSec, L"anim_width", animWidth);
     animFps = ini.GetInt(kSec, L"anim_fps", animFps);
     copyToClipboard = GetBool(ini, L"copy_to_clipboard", copyToClipboard);
+    clipboardOnly = GetBool(ini, L"clipboard_only", clipboardOnly);
     sameDiskTipAnswered = GetBool(ini, L"same_disk_tip_answered", sameDiskTipAnswered);
     batchMode = ini.Get(kSec, L"batch_mode", batchMode);
     batchTrimStart = ini.GetDouble(kSec, L"batch_trim_start", batchTrimStart);
@@ -188,6 +189,7 @@ void EditSettings::Save(Ini& ini) const {
     ini.Set(kSec, L"anim_width", std::to_wstring(animWidth));
     ini.Set(kSec, L"anim_fps", std::to_wstring(animFps));
     SetBool(ini, L"copy_to_clipboard", copyToClipboard);
+    SetBool(ini, L"clipboard_only", clipboardOnly);
     SetBool(ini, L"same_disk_tip_answered", sameDiskTipAnswered);
     ini.Set(kSec, L"batch_mode", batchMode);
     SetNum(ini, L"batch_trim_start", batchTrimStart);

@@ -1298,6 +1298,8 @@ void Editor::SetOption(const std::wstring& key, const std::wstring& value) {
     else if (key == L"size_mb") s_.discordSizeMB = _wtoi(value.c_str());
     else if (key == L"discord") s_.discordReady = value == L"1";
     else if (key == L"format") s_.format = value;
+    else if (key == L"clipboard") s_.copyToClipboard = value == L"1";
+    else if (key == L"clipboard_only") s_.clipboardOnly = value == L"1";
     UpdateChecks();
     UpdateSegHeader();
 }

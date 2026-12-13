@@ -163,7 +163,10 @@ Faster than FastCut where it matters for big recordings:
 - Leaving Edit mode releases the thumbnail decoder (working set 309 → 268 MB on the 32 GB file; View mode alone ~185 MB).
 
 Exported files go on the clipboard as files (like Explorer's Copy), so Ctrl+V attaches them in Discord or pastes them
-in a folder (Edit-mode Settings: *Copy exported files to the clipboard*, `copy_to_clipboard` in `[edit]`).
+in a folder (Export dialog or Edit-mode Settings: *Copy to the clipboard*, `copy_to_clipboard` in `[edit]`).
+*Copy to the clipboard only* (`clipboard_only`) skips the output folder: the files are written to
+`%TEMP%\FastPlay clipboard` instead, since Ctrl+V needs real files. Before each such export, files there that are no
+longer on the clipboard and over an hour old are deleted.
 
 AV1 sources (NVIDIA / AMD recordings) are decoded with dav1d when the ffmpeg build has it, else with ffmpeg's own AV1
 decoder on the GPU: builds without dav1d otherwise pick libaom, which fails on NVENC AV1.

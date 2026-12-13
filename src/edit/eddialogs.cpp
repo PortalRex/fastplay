@@ -38,7 +38,7 @@ enum : WORD {
     kSegStart = 101, kSegEnd, kSegLabel, kSegTags, kSegInclude,
     kExpDir = 201, kExpBrowse, kExpMode, kExpFormat, kExpCut, kExpName, kExpMergeName, kExpSpeed, kExpSizeMB,
     kExpMeta, kExpChapters, kExpSegChapters, kExpNegTs, kExpFastStart, kExpDiscord, kExpVerify, kExpConfirm,
-    kExpOverwrite, kExpOverwriteWarn, kExpAnimWidth, kExpAnimFps,
+    kExpOverwrite, kExpOverwriteWarn, kExpAnimWidth, kExpAnimFps, kExpClip, kExpClipOnly,
     kSetDir = 301, kSetBrowse, kSetName, kSetMergeName, kSetSnap, kSetSeekSmall, kSetSeekLarge, kSetFrameJump,
     kSetNudge, kSetThumbs, kSetWave, kSetKeyframes, kSetAutoSave, kSetConfirm, kSetVerify, kSetMeta, kSetChapters,
     kSetSegChapters, kSetNegTs, kSetFastStart, kSetDiscord, kSetCopyClip,
@@ -728,6 +728,9 @@ struct ExportDlg : Dialog {
         f.Edit(kExpSizeMB, L"Size limit (MB)", 40, L"Discord upload limit, 0 = none; bigger exports are re-encoded, GIFs made smaller");
         f.Check(kExpVerify, L"Check outputs after export (duration, tracks)");
         f.Check(kExpConfirm, L"Show this dialog before every export");
+        f.Gap(2);
+        f.Check(kExpClip, L"Copy to the clipboard (Ctrl+V attaches the files in Discord)");
+        f.Check(kExpClipOnly, L"Copy to the clipboard only: don't save the files in the output folder");
         if (withOverwrite) {
             f.Gap(4);
             f.Check(kExpOverwrite, L"Overwrite the original file (one lossless file, replaces the source)");
@@ -736,12 +739,19 @@ struct ExportDlg : Dialog {
         return f.Finish(L"Export " + Plural(segCount, L"segment"));
     }
 
-    // Overwriting writes one file in the source's own format next to it: the output, mode, format, name and
-    // Discord options don't apply then (they keep their values for normal exports).
-    void UpdateOverwrite(HWND d) {
+    // Overwriting writes one file in the source's own format next to it: the output, mode, format, name, Discord and
+    // clipboard options don't apply then (they keep their values for normal exports). The size limit only applies
+    // with Discord-ready, and a clipboard-only export has no output folder.
+    void UpdateEnabled(HWND d) {
         bool on = overwrite && Checked(d, kExpOverwrite);
-        for (int id : {kExpDir, kExpBrowse, kExpMode, kExpFormat, kExpName, kExpMergeName, kExpDiscord, kExpSizeMB})
-            EnableWindow(GetDlgItem(d, id), !on && (id != kExpSizeMB || Checked(d, kExpDiscord)));
+        bool clipOnly = Checked(d, kExpClipOnly);
+        for (int id : {kExpDir, kExpBrowse, kExpMode, kExpFormat, kExpName, kExpMergeName, kExpDiscord, kExpSizeMB,
+                       kExpClip, kExpClipOnly}) {
+            bool enable = !on;
+            if (id == kExpSizeMB) enable = enable && Checked(d, kExpDiscord);
+            if (id == kExpDir || id == kExpBrowse) enable = enable && !clipOnly;
+            EnableWindow(GetDlgItem(d, id), enable);
+        }
         if (HWND w = GetDlgItem(d, kExpOverwriteWarn)) ShowWindow(w, on ? SW_SHOWNA : SW_HIDE);
         SetDlgItemTextW(d, IDOK, on ? L"Overwrite" : L"OK");
     }
@@ -794,7 +804,8 @@ struct ExportDlg : Dialog {
         SetText(d, kExpSizeMB, std::to_wstring(std::max(0, s->discordSizeMB)));
         Check(d, kExpVerify, s->verifyOutputs);
         Check(d, kExpConfirm, s->confirmExport);
-        EnableWindow(GetDlgItem(d, kExpSizeMB), s->discordReady);
+        Check(d, kExpClip, s->copyToClipboard);
+        Check(d, kExpClipOnly, s->copyToClipboard && s->clipboardOnly);
         if (HWND warn = GetDlgItem(d, kExpOverwriteWarn)) {
             LOGFONTW lf = {};
             GetObjectW((HFONT)SendMessageW(d, WM_GETFONT, 0, 0), sizeof lf, &lf);
@@ -802,8 +813,8 @@ struct ExportDlg : Dialog {
             bold = CreateFontIndirectW(&lf);
             SendMessageW(warn, WM_SETFONT, (WPARAM)bold, FALSE);
             Check(d, kExpOverwrite, overwrite && *overwrite);
-            UpdateOverwrite(d);
         }
+        UpdateEnabled(d);
         return true;
     }
 
@@ -812,12 +823,11 @@ struct ExportDlg : Dialog {
             Browse(d, kExpDir);
             return true;
         }
-        if (id == kExpDiscord && code == BN_CLICKED) {
-            EnableWindow(GetDlgItem(d, kExpSizeMB), Checked(d, kExpDiscord));  // the limit only applies then
-            return true;
-        }
-        if (id == kExpOverwrite && code == BN_CLICKED) {
-            UpdateOverwrite(d);
+        // "Clipboard only" implies copying; turning copying off turns it off too.
+        if (id == kExpClipOnly && code == BN_CLICKED && Checked(d, kExpClipOnly)) Check(d, kExpClip, true);
+        if (id == kExpClip && code == BN_CLICKED && !Checked(d, kExpClip)) Check(d, kExpClipOnly, false);
+        if ((id == kExpDiscord || id == kExpOverwrite || id == kExpClip || id == kExpClipOnly) && code == BN_CLICKED) {
+            UpdateEnabled(d);
             return true;
         }
         return false;
@@ -866,6 +876,8 @@ struct ExportDlg : Dialog {
         s->discordSizeMB = mb;
         s->verifyOutputs = Checked(d, kExpVerify);
         s->confirmExport = Checked(d, kExpConfirm);
+        s->copyToClipboard = Checked(d, kExpClip);
+        s->clipboardOnly = s->copyToClipboard && Checked(d, kExpClipOnly);
         if (overwrite) *overwrite = Checked(d, kExpOverwrite);
         return true;
     }

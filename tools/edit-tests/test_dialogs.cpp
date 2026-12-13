@@ -236,7 +236,21 @@ static void UnitTests(HWND owner) {
         CheckDlgButton(h, 210, BST_UNCHECKED);
         CheckDlgButton(h, 216, BST_UNCHECKED);
         CheckDlgButton(h, 217, BST_UNCHECKED);
+        // Clipboard: copy (222) starts on; "clipboard only" (223) turns copying on and greys out the output folder,
+        // turning copying off clears it again.
+        auto click = [h](int id) { SendMessageW(h, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)GetDlgItem(h, id)); };
+        EXPECT(IsDlgButtonChecked(h, 222) && !IsDlgButtonChecked(h, 223) && IsWindowEnabled(GetDlgItem(h, 201)));
+        CheckDlgButton(h, 222, BST_UNCHECKED);
+        CheckDlgButton(h, 223, BST_CHECKED);
+        click(223);
+        EXPECT(IsDlgButtonChecked(h, 222) && !IsWindowEnabled(GetDlgItem(h, 201)) && !IsWindowEnabled(GetDlgItem(h, 202)));
+        CheckDlgButton(h, 222, BST_UNCHECKED);
+        click(222);
+        EXPECT(!IsDlgButtonChecked(h, 223) && IsWindowEnabled(GetDlgItem(h, 201)));
+        CheckDlgButton(h, 223, BST_CHECKED);
+        click(223);
         EXPECT(dd::OkForTest(h, &err));
+        EXPECT(d.s.copyToClipboard && d.s.clipboardOnly);
         EXPECT(d.speed == 2.5 && d.s.discordSizeMB == 50 && d.s.outDir == L"D:\\out" && d.s.merge &&
                d.s.format == L"gif" && d.s.animWidth == 320 && d.s.animFps == 12 && d.s.cutMode == L"exact" && d.s.nameTemplate == L"{name}-{n}-{label}" &&
                d.s.mergeTemplate == L"{name}-m" && !d.s.preserveMetadata && !d.s.verifyOutputs &&

@@ -18,12 +18,79 @@
 #include <fstream>
 #include <future>
 #include <numeric>
+#include <set>
 #include <sstream>
 
 namespace edit {
 
 namespace {
 bool FileExists(const std::wstring& p) { return !p.empty() && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+std::wstring LowerPath(const std::wstring& p) {
+    std::wstring s = util::FullPath(p);
+    CharLowerBuffW(s.data(), (DWORD)s.size());
+    return s;
+}
+
+// The files Explorer-style copying put on the clipboard (CF_HDROP), lower-cased full paths.
+std::set<std::wstring> FilesOnClipboard() {
+    std::set<std::wstring> out;
+    if (!IsClipboardFormatAvailable(CF_HDROP)) return out;
+    bool open = false;
+    for (int i = 0; i < 10 && !(open = OpenClipboard(nullptr) != FALSE); i++) Sleep(20);
+    if (!open) return {{L"?"}};  // can't tell: the caller keeps everything
+    if (HGLOBAL h = GetClipboardData(CF_HDROP)) {
+        SIZE_T size = GlobalSize(h);
+        if (const auto* df = (const DROPFILES*)GlobalLock(h)) {
+            if (df->fWide && df->pFiles >= sizeof(DROPFILES) && df->pFiles < size) {
+                const wchar_t* p = (const wchar_t*)((const BYTE*)df + df->pFiles);
+                const wchar_t* end = (const wchar_t*)((const BYTE*)df + size);
+                while (p < end && *p) {
+                    size_t n = wcsnlen(p, end - p);
+                    out.insert(LowerPath(std::wstring(p, n)));
+                    p += n + 1;
+                }
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+// "Copy to the clipboard only" exports still need real files for Ctrl+V, so they're written to a folder of FastPlay's
+// own in the temp folder. Before each such export, files there that are off the clipboard and over an hour old are
+// deleted (by then Discord or Explorer has long taken its copy).
+std::wstring ClipboardFolder(const EditSettings& job) {
+    std::wstring dir;
+    if (util::TestMode()) {
+        dir = job.outDir + L"\\clipboard";  // test runs keep everything inside FASTPLAY_EDIT_OUT
+    } else {
+        wchar_t tmp[MAX_PATH + 1];
+        DWORD n = GetTempPathW((DWORD)std::size(tmp), tmp);
+        dir = std::wstring(tmp, n && n < std::size(tmp) ? n : 0) + L"FastPlay clipboard";
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+void CleanClipboardFolder(const std::wstring& dir) {
+    std::set<std::wstring> held = FilesOnClipboard();
+    if (held.count(L"?")) return;
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULONGLONG now = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime, hour = 3600ull * 10000000;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        ULONGLONG written = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        std::wstring path = dir + L"\\" + fd.cFileName;
+        if (now > written + hour && !held.count(LowerPath(path))) DeleteFileW(path.c_str());
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+}
 
 // Puts `edited` in place of `src`: the original is renamed aside first (that fails while anything still has it open,
 // so it doubles as the "is it free yet" check), then the edited file takes its name and creation time, then the
@@ -1450,9 +1517,15 @@ void Editor::Export(bool onlySelected, bool overwrite) {
         settings.discordSizeMB = 0;
         settings.mixAudio = false;
         settings.copyToClipboard = false;
+        settings.clipboardOnly = false;
         verify = true;
     }
-    RunJob(overwrite ? L"Overwrite" : L"Export", [this, m, keyframes, settings, streams, rotation, speed, list, verify](ProgressFn p, Cancel* ct) mutable {
+    bool clipOnly = settings.copyToClipboard && settings.clipboardOnly;
+    if (clipOnly) {
+        settings.outDir = ClipboardFolder(settings);
+        CleanClipboardFolder(settings.outDir);
+    }
+    RunJob(overwrite ? L"Overwrite" : L"Export", [this, m, keyframes, settings, streams, rotation, speed, list, verify, clipOnly](ProgressFn p, Cancel* ct) mutable {
         if (keyframes.pts.empty() && m->Video()) {
             p(-1, L"Waiting for the keyframe scan...");
             keyframes = Keyframes(*m, m->Video()->index, ct);
@@ -1460,12 +1533,22 @@ void Editor::Export(bool onlySelected, bool overwrite) {
         Exporter ex(*m, settings, streams, rotation, speed, keyframes, p);
         auto outs = ex.Run(list, ct);
         if (settings.overwriteSource) return ReplaceSource(ex, *m, list, settings, speed, outs, p, ct);
-        std::wstring what = outs.size() == 1 ? L"Exported " + util::FileName(outs[0])
-                                             : L"Exported " + std::to_wstring(outs.size()) + L" files to " + util::DirName(outs[0]);
+        std::wstring what;
+        if (clipOnly)
+            what = (outs.size() == 1 ? L"Copied " + util::FileName(outs[0]) : L"Copied " + Plural(outs.size(), L"file", L"files")) +
+                   L" to the clipboard";
+        else
+            what = outs.size() == 1 ? L"Exported " + util::FileName(outs[0])
+                                    : L"Exported " + std::to_wstring(outs.size()) + L" files to " + util::DirName(outs[0]);
         if (ex.Transcoded()) what += L" as H.264 for Discord";
         if (settings.copyToClipboard && !outs.empty()) {
-            what += outs.size() == 1 ? L" (copied: Ctrl+V to paste it)" : L" (copied: Ctrl+V to paste them)";
-            Post([this, outs] { util::CopyFilesToClipboard(app_->hwnd_, outs); });
+            const wchar_t* paste = outs.size() == 1 ? L"Ctrl+V to paste it" : L"Ctrl+V to paste them";
+            what += clipOnly ? std::wstring(L" (") + paste + L")" : std::wstring(L" (copied: ") + paste + L")";
+            Post([this, outs] {
+                if (!util::CopyFilesToClipboard(app_->hwnd_, outs))
+                    Box(L"Another program is holding the clipboard, so the export couldn't be put on it. The file is in\n\n" +
+                            util::DirName(outs[0]), L"Copy to the clipboard", MB_OK | MB_ICONWARNING);
+            });
         }
         if (verify) {
             p(-1, L"Checking outputs...");
