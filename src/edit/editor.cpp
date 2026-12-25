@@ -918,6 +918,7 @@ void Editor::Enter() {
         OnFileOpened(app_->path_);
     } else {
         UpdateUiForMedia();
+        TakeSavedSegments();
         // Leave() retired the thumbnail decoder; the same file coming back doesn't go through OnLoaded, which is
         // where it starts otherwise (the timeline strip stayed blank from the second visit on).
         if (media_ && media_->Video()) app_->StartThumbnails();
@@ -1065,6 +1066,7 @@ void Editor::OnLoaded(LoadResult* raw, unsigned serial) {
     util::TimingLog("edit: media probed");
     segs_ = LoadAutosave(file_);
     savedProject_ = segio::WriteProject(file_, segs_);
+    savedTime_ = AutosaveTime();
     nextColor_ = (int)segs_.size();
     if (!pendingProject_.empty()) {
         std::wstring llc;

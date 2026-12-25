@@ -9,12 +9,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <functional>
+#include <thread>
 
 using namespace edit;
 
 static const wchar_t* kSmall = L"H:\\Claude\\p2cm-trailer.mp4";
 static const wchar_t* kBig = L"D:\\Recordings\\Streams\\GTA\\2026-11-19 16-07-46.mp4";
-static const wchar_t* kOut = L"H:\\Claude\\fastplay\\bench\\edit-tests\\export";
+static std::wstring kOut = L"H:\\Claude\\fastplay\\bench\\edit-tests\\export";
 
 static int failures = 0;
 
@@ -104,10 +106,23 @@ static double Loudness(const std::wstring& path) {
     return at == std::string::npos ? 0 : atof(r.err.c_str() + at + 12);
 }
 
+// When a tone is heard for the first time in a file's first audio track, in seconds; -1 if it isn't in there.
+static double Begins(const std::wstring& path, int hertz) {
+    const std::wstring filter = L"bandpass=f=" + std::to_wstring(hertz) + L":width_type=h:w=60,silencedetect=n=-35dB:d=0.1";
+    auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:0", L"-af", filter,
+                                    L"-f", L"null", L"-"}, nullptr);
+    const size_t start = r.err.find("silence_start:"), end = r.err.find("silence_end:");
+    if (start == std::string::npos || atof(r.err.c_str() + start + 14) > 0.1) return 0;
+    const double at = end == std::string::npos ? -1 : atof(r.err.c_str() + end + 12);
+    return at >= Probe(path, nullptr).MediaDuration() - 0.1 ? -1 : at;  // it ends with the file: silence all the way
+}
+
 struct SoundTrack {
     const wchar_t* name;
     const wchar_t* sound;
-    int seconds;
+    double seconds;
+    double from = 0;
+    int channels = 1;
 };
 
 struct Clip {
@@ -118,11 +133,13 @@ struct Clip {
 
 // 6 s of picture, with a keyframe every second, and these sound tracks.
 static Clip MakeClip(const wchar_t* name, const std::vector<SoundTrack>& tracks) {
-    const std::wstring path = std::wstring(kOut) + L"\\" + name + L".mp4";
+    const std::wstring path = kOut + L"\\" + name + L".mp4";
     std::vector<std::wstring> args = {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
                                       L"testsrc2=s=320x240:r=30:d=6"};
     for (auto& t : tracks)
-        args.insert(args.end(), {L"-f", L"lavfi", L"-i", std::wstring(L"aevalsrc='") + t.sound + L"':s=48000:d=" + std::to_wstring(t.seconds)});
+        args.insert(args.end(), {L"-itsoffset", Num(t.from), L"-f", L"lavfi", L"-i",
+                                 std::wstring(L"aevalsrc='") + t.sound + (t.channels > 1 ? std::wstring(L"|") + t.sound : L"") +
+                                     L"':s=48000:d=" + Num(t.seconds)});
     for (size_t i = 0; i <= tracks.size(); i++) args.insert(args.end(), {L"-map", std::to_wstring(i)});
     for (size_t i = 0; i < tracks.size(); i++)
         args.insert(args.end(), {L"-metadata:s:a:" + std::to_wstring(i), std::wstring(L"handler_name=") + tracks[i].name});
@@ -138,12 +155,12 @@ static void Check(const char* what, double found, double expected, double tolera
 }
 
 // An export of one file that has to hold a single sound track, this loud and this long.
-static void CheckSound(const std::vector<std::wstring>& outs, double loudness, double seconds) {
+static void CheckSound(const std::vector<std::wstring>& outs, double loudness, double seconds, double tolerance = 0.1) {
     if (outs.size() != 1) return Check("files", (double)outs.size(), 1, 0);
     const MediaInfo o = Probe(outs[0], nullptr);
     Check("sound tracks", (double)std::count_if(o.streams.begin(), o.streams.end(), [](auto& s) { return s.type == "audio"; }), 1, 0);
     Check("dB", Loudness(outs[0]), loudness, 0.4);
-    Check("seconds of sound", o.Audio() ? o.Audio()->duration : 0, seconds, 0.1);
+    Check("seconds of sound", o.Audio() ? o.Audio()->duration : 0, seconds, tolerance);
 }
 
 static int Pictures(const std::wstring& path) {
@@ -212,12 +229,97 @@ static void TwoTracks(const EditSettings& base) {
     EditSettings mp3 = base;
     mp3.format = L"mp3";
     CheckSound(ExportCase("the same into mp3", early.media, early.keyframes, mp3, {Segment{3.5, 5.5}}), -23, 2);
+
+    // The picture goes on for a moment after the sound, as it does at the end of many recordings.
+    Clip shorter = MakeClip(L"shorter", {{L"", L"0.1*sin(600*PI*t)", 5.7}, {L"", L"0.1*sin(1400*PI*t)", 5.7}});
+    EditSettings exact = base;
+    exact.cutMode = L"exact";
+    auto plain = ExportCase("up to the end, without mixing", shorter.media, shorter.keyframes, exact, {Segment{2.5, 6}});
+    exact.discordReady = exact.mixAudio = true;
+    auto mixed = ExportCase("up to the end", shorter.media, shorter.keyframes, exact, {Segment{2.5, 6}});
+    if (plain.size() == 1 && mixed.size() == 1) Check("pictures", Pictures(mixed[0]), Pictures(plain[0]), 0);
+    else Check("files", (double)(plain.size() + mixed.size()), 2, 0);
+}
+
+// Tracks that are not there all the time are heard when they were recorded. 300 Hz is the first track, 700 Hz the second.
+static void TracksInTime(const EditSettings& base) {
+    const wchar_t *first = L"0.1*sin(600*PI*t)", *second = L"0.1*sin(1400*PI*t)";
+    Clip late = MakeClip(L"late", {{L"", first, 6}, {L"", second, 4, 2}});
+    Clip early = MakeClip(L"early", {{L"", first, 2}, {L"", second, 6}});
+    Clip silent = MakeClip(L"silent", {{L"", first, 2}, {L"", second, 2}});
+    EditSettings mp3 = base, merged = base;
+    mp3.format = L"mp3";
+    merged.merge = merged.discordReady = merged.mixAudio = true;
+
+    auto outs = ExportCase("a track that begins late, into mp3", late.media, late.keyframes, mp3, {Segment{1, 5}});
+    CheckSound(outs, -21.2, 4);  // both tones for three quarters of it
+    if (outs.size() == 1) Check("second track at", Begins(outs[0], 700), 1, 0.15);
+
+    // The first piece lacks the first track, and joining takes the tracks of the first piece.
+    outs = ExportCase("a track that the first piece lacks", early.media, early.keyframes, merged, {Segment{3, 5}, Segment{0, 2}});
+    CheckSound(outs, -21.2, 4, 0.15);  // both tones for half of it
+    if (outs.size() == 1) Check("first track at", Begins(outs[0], 300), 2, 0.15);
+
+    // A microphone in mono is as loud in the mix as it was on its own.
+    Clip mono = MakeClip(L"mono", {{L"", first, 4, 0, 2}, {L"", second, 4}});
+    CheckSound(ExportCase("stereo and mono, into mp3", mono.media, mono.keyframes, mp3, {Segment{0, 4}}), -20, 4);
+
+    // A part without any sound doesn't keep the others from being written.
+    const std::vector<Segment> parts = {Segment{0.5, 1.5}, Segment{3, 4}, Segment{1, 2}};
+    outs = ExportCase("a silent part, into mp3", silent.media, silent.keyframes, mp3, parts);
+    Check("files", (double)outs.size(), 3, 0);
+    mp3.merge = true;
+    outs = ExportCase("a silent part, merged into mp3", silent.media, silent.keyframes, mp3, parts);
+    CheckSound(outs, -21.8, 3);  // both tones for two thirds of it
+    mp3.merge = false;
+
+    // Two windows export the same clip at the same moment: each gets a file of its own.
+    std::vector<std::wstring> written[2];
+    std::thread windows[2];
+    for (int i = 0; i < 2; i++)
+        windows[i] = std::thread([&, i] {
+            Cancel ct;
+            try {
+                written[i] = Exporter(late.media, mp3, AllStreams(late.media), -1, 1, late.keyframes, [](double, const std::wstring&) {})
+                                 .Run({Segment{0.0 + i, 5}}, &ct);
+            } catch (const std::exception& e) {
+                PrintError("two windows", e);
+            }
+        });
+    for (auto& window : windows) window.join();
+    printf("\n[two windows at the same moment]\n");
+    for (int i = 0; i < 2; i++)
+        if (written[i].size() == 1) Check("seconds of sound", Probe(written[i][0], nullptr).MediaDuration(), 5.0 - i, 0.1);
+        else Check("files", (double)written[i].size(), 1, 0);
+}
+
+// Merged pieces that were made in different ways still play at the same speed, and the file says how long it is.
+static void MergedPieces(const EditSettings& base) {
+    Clip clip = MakeClip(L"pieces", {{L"", L"0.1*sin(600*PI*t)", 6}});
+    EditSettings s = base;
+    s.merge = true;
+    s.cutMode = L"smart";
+    const std::vector<Segment> parts = {Segment{0, 2}, Segment{2.5, 4.5}};
+    auto outs = ExportCase("smart cut, first piece from a keyframe", clip.media, clip.keyframes, s, parts);
+    s.merge = false;
+    auto pieces = ExportCase("... each on its own", clip.media, clip.keyframes, s, parts);
+    if (outs.size() == 1 && pieces.size() == 2) {
+        const MediaInfo o = Probe(outs[0], nullptr);
+        const int pictures = Pictures(pieces[0]) + Pictures(pieces[1]);
+        Check("pictures", Pictures(outs[0]), pictures, 0);
+        Check("seconds of picture", o.Video() ? o.Video()->duration : 0, pictures / 30.0, 0.05);
+    } else Check("files", (double)(outs.size() + pieces.size()), 3, 0);
+    s.merge = true;
+    s.cutMode = L"keyframe";
+    s.format = L"flac";
+    outs = ExportCase("one track merged into flac", clip.media, clip.keyframes, s, parts);
+    CheckSound(outs, -23, 4);
 }
 
 static int CountTempFiles() {
     int n = 0;
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((std::wstring(kOut) + L"\\.fastcut-*").c_str(), &fd);
+    HANDLE h = FindFirstFileW((kOut + L"\\.fastcut-*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
     do n++; while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -226,49 +328,16 @@ static int CountTempFiles() {
 
 static void CleanOutDir() {
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((std::wstring(kOut) + L"\\*").c_str(), &fd);
+    HANDLE h = FindFirstFileW((kOut + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((std::wstring(kOut) + L"\\" + fd.cFileName).c_str());
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((kOut + L"\\" + fd.cFileName).c_str());
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 }
 
-int main() {
-    SetConsoleOutputCP(CP_UTF8);
-    CreateDirectoryW(L"H:\\Claude\\fastplay\\bench", nullptr);
-    CreateDirectoryW(L"H:\\Claude\\fastplay\\bench\\edit-tests", nullptr);
-    CreateDirectoryW(kOut, nullptr);
-    CleanOutDir();
-    printf("ffmpeg: %s\n", U(ff::Ffmpeg()).c_str());
-
-    double t0 = Now();
-    bool nv = Exporter::NvencAvailable();
-    printf("NVENC available: %d (%.0f ms first check)\n", nv, (Now() - t0) * 1000);
-    t0 = Now();
-    Exporter::NvencAvailable();
-    printf("NVENC second check: %.3f ms (cached)\n", (Now() - t0) * 1000);
-
-    // ---- small file ----
-    MediaInfo m;
-    KeyframeIndex kfi;
-    try {
-        t0 = Now();
-        m = Probe(kSmall, nullptr);
-        double t1 = Now();
-        kfi = Keyframes(m, m.Video()->index, nullptr);
-        printf("\nsmall: %.3f s, %zu streams, format %s, probe %.0f ms, %zu keyframes (%.0f ms):", m.duration,
-               m.streams.size(), m.formatName.c_str(), (t1 - t0) * 1000, kfi.pts.size(), (Now() - t1) * 1000);
-        for (size_t i = 0; i < kfi.pts.size() && i < 12; i++) printf(" %.3f", kfi.pts[i]);
-        printf("\n");
-    } catch (const std::exception& e) {
-        PrintError("probe small", e);
-        return 1;
-    }
-
-    EditSettings base;
-    base.outDir = kOut;
-    base.discordReady = false;
+// Every cut mode, separate and merged, and exports that have to fit into a size.
+static void CutModes(const EditSettings& base, const MediaInfo& m, const KeyframeIndex& kfi) {
     std::vector<Segment> segs(2);
     segs[0].start = 1.3, segs[0].end = 4.7, segs[0].name = L"first";
     segs[1].start = 6.2, segs[1].end = 9.5;
@@ -296,17 +365,12 @@ int main() {
         s.merge = true;
         ExportCase("discord 1MB merged", m, kfi, s, segs);
     }
-    try {
-        RecorderClip(base);
-        TwoTracks(base);
-    } catch (const std::exception& e) {
-        PrintError("several sound tracks", e);
-    }
-    printf("\ntemp files left after exports: %d\n", CountTempFiles());
+}
 
-    // ---- speed changes: the audio is sped up with the video (atempo), in every cut mode and in a re-encode ----
+// Speed changes: the audio is sped up with the video (atempo), in every cut mode and in a re-encode. Then all formats.
+static void SpeedsAndFormats(const EditSettings& base) {
     try {
-        std::wstring sync = std::wstring(kOut) + L"\\sync.mp4";
+        std::wstring sync = kOut + L"\\sync.mp4";
         ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
                                L"testsrc2=s=320x240:r=30:d=12", L"-f", L"lavfi", L"-i",
                                L"aevalsrc='0.5*sin(2*PI*880*t)*lt(mod(t,1),0.1)':s=48000:d=12", L"-vf",
@@ -337,7 +401,7 @@ int main() {
         s.nameTemplate = L"{name}-discord-x1.5-{n}";
         ExportCase("speed discord", sm, sk, s, {Segment{0.5, 11.5}}, 1.5);
         // HEVC: Discord-ready re-encodes it to H.264 (the audio goes through the encoder's atempo then).
-        std::wstring hevc = std::wstring(kOut) + L"\\sync-hevc.mp4";
+        std::wstring hevc = kOut + L"\\sync-hevc.mp4";
         ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-i", sync, L"-c:v", L"libx265",
                                L"-x265-params", L"log-level=error", L"-c:a", L"copy", hevc}, nullptr).Check();
         MediaInfo hm = Probe(hevc, nullptr);
@@ -381,8 +445,12 @@ int main() {
     } catch (const std::exception& e) {
         PrintError("speed", e);
     }
+}
 
-    // ---- tools on the small file ----
+// The tools for whole files: extracting tracks, finding black, snapshots, and joining (also of a fragmented MP4, which
+// needs the concat "option use_mfra_for pts" and a duration).
+static void ToolsForFiles(const MediaInfo& m) {
+    double t0;
     try {
         t0 = Now();
         auto outs = tools::ExtractTracks(m, m.streams, kOut, {}, nullptr);
@@ -410,7 +478,7 @@ int main() {
 
     // ---- lossless join of a fragmented MP4 (concat "option use_mfra_for pts" + duration) ----
     try {
-        std::wstring frag = std::wstring(kOut) + L"\\frag.mp4";
+        std::wstring frag = kOut + L"\\frag.mp4";
         ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-i", kSmall, L"-c", L"copy", L"-movflags",
                                L"+frag_keyframe+empty_moov", frag}, nullptr).Check();
         auto fast = FastInputOptions(frag);
@@ -421,12 +489,12 @@ int main() {
         t0 = Now();
         std::wstring why = tools::ConcatMismatch(files, {}, nullptr);
         printf("ConcatMismatch: \"%s\" (%.0f ms)\n", U(why).c_str(), (Now() - t0) * 1000);
-        std::wstring joined = std::wstring(kOut) + L"\\joined.mp4";
+        std::wstring joined = kOut + L"\\joined.mp4";
         t0 = Now();
         tools::ConcatFiles(files, joined, false, 0, {}, nullptr);
         printf("ConcatFiles lossless: %.0f ms\n", (Now() - t0) * 1000);
         Describe(joined, 2 * m.duration);
-        std::wstring joined2 = std::wstring(kOut) + L"\\joined-reencode.mp4";
+        std::wstring joined2 = kOut + L"\\joined-reencode.mp4";
         t0 = Now();
         tools::ConcatFiles({kSmall, frag}, joined2, true, 2, {}, nullptr);
         printf("ConcatFiles re-encode (2 MB limit): %.0f ms\n", (Now() - t0) * 1000);
@@ -434,10 +502,12 @@ int main() {
     } catch (const std::exception& e) {
         PrintError("concat", e);
     }
+}
 
-    // ---- big fragmented OBS recording on a hard disk ----
+// A big fragmented OBS recording on a hard disk.
+static void BigRecording(const EditSettings& base) {
     try {
-        t0 = Now();
+        const double t0 = Now();
         MediaInfo big = Probe(kBig, nullptr);
         double t1 = Now();
         printf("\nbig: %.3f s, fragmentedMfra=%d, probe %.0f ms\n", big.duration, big.fragmentedMfra, (t1 - t0) * 1000);
@@ -457,11 +527,73 @@ int main() {
     } catch (const std::exception& e) {
         PrintError("big", e);
     }
+}
 
-    printf("\ntemp files left: %d\n", CountTempFiles());
+static void Encoders() {
+    printf("ffmpeg: %s\n", U(ff::Ffmpeg()).c_str());
+    double t0 = Now();
+    bool nv = Exporter::NvencAvailable();
+    printf("NVENC available: %d (%.0f ms first check)\n", nv, (Now() - t0) * 1000);
+    t0 = Now();
+    Exporter::NvencAvailable();
+    printf("NVENC second check: %.3f ms (cached)\n", (Now() - t0) * 1000);
+}
+
+// Without an argument all groups run one after the other. With the name of one (modes, tracks, times, speeds, tools, big)
+// only that one, in a folder of its own, so that several can run at the same time.
+int main(int argc, char** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    const std::string only = argc > 1 ? argv[1] : "";
+    CreateDirectoryW(L"H:\\Claude\\fastplay\\bench", nullptr);
+    CreateDirectoryW(L"H:\\Claude\\fastplay\\bench\\edit-tests", nullptr);
+    CreateDirectoryW(kOut.c_str(), nullptr);
+    if (!only.empty()) {
+        kOut += L"\\" + util::Wide(only);
+        CreateDirectoryW(kOut.c_str(), nullptr);
+    }
+    CleanOutDir();
+    Encoders();
+
+    EditSettings base;
+    base.outDir = kOut;
+    base.discordReady = false;
+    const std::pair<const char*, std::function<void()>> groups[] = {
+        {"modes", [&] {
+            Clip small(kSmall);
+            printf("\nsmall: %.3f s, %zu streams, format %s, %zu keyframes:", small.media.duration, small.media.streams.size(),
+                   small.media.formatName.c_str(), small.keyframes.pts.size());
+            for (size_t i = 0; i < small.keyframes.pts.size() && i < 12; i++) printf(" %.3f", small.keyframes.pts[i]);
+            printf("\n");
+            CutModes(base, small.media, small.keyframes);
+        }},
+        {"tracks", [&] { RecorderClip(base); TwoTracks(base); }},
+        {"times", [&] { TracksInTime(base); MergedPieces(base); }},
+        {"speeds", [&] { SpeedsAndFormats(base); }},
+        {"tools", [&] { ToolsForFiles(Probe(kSmall, nullptr)); }},
+        {"big", [&] { BigRecording(base); }},
+    };
+    bool isKnown = false;
+    for (auto& [name, run] : groups) {
+        if (!only.empty() && only != name) continue;
+        isKnown = true;
+        try {
+            run();
+        } catch (const std::exception& e) {
+            PrintError(name, e);
+        }
+    }
+    if (!isKnown) {
+        failures++;
+        printf("There is no group \"%s\"\n", only.c_str());
+    }
+
+    const int left = CountTempFiles();
+    printf("\ntemp files left: %d\n", left);
+    failures += left;
     if (!_wgetenv(L"EXPORT_TEST_KEEP")) {
         CleanOutDir();
-        RemoveDirectoryW(kOut);
+        RemoveDirectoryW(kOut.c_str());
+        RemoveDirectoryW(util::DirName(kOut).c_str());  // only if no other group is using it
     }
     printf("%s (%d failure(s))\n", failures ? "DONE WITH FAILURES" : "DONE", failures);
     return failures ? 1 : 0;

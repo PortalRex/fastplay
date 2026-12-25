@@ -760,6 +760,7 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
     }
     case WM_ACTIVATEAPP:
         if (w) ReloadSettingsIfChanged();
+        if (w && EditActive() && IsWindowEnabled(hwnd_)) editor_->TakeSavedSegments();  // no dialog is using them
         break;
     case WM_CLOSE:
         if (editor_ && !editor_->ConfirmQuit()) return 0;
@@ -779,6 +780,7 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
 
 void App::SeekTo(double t, bool exact, bool osd) {
     if (!mpv_ || !bar_.hasFile) return;
+    switchedAt_ = -1;
     char ts[32];
     snprintf(ts, sizeof ts, "%.3f", t);
     const char* flags = exact ? "absolute+exact" : "absolute+keyframes";
@@ -806,6 +808,7 @@ void App::ReleaseSeekHold(double pos) {
 }
 
 void App::SeekRelative(double secs, const char* flags) {
+    switchedAt_ = -1;
     char ts[32];
     snprintf(ts, sizeof ts, "%.3f", secs);
     mpvx::CmdAsync(mpv_, {"osd-msg", "seek", ts, flags});
@@ -998,13 +1001,19 @@ void App::ApplyAudioMix() {
         plan = play.empty() ? "no" : std::to_string(play[0].id);
     }
     if (plan == audioPlan_) return;
-    const double pos = mpvx::GetDouble(mpv_, "time-pos", -1);  // -1: nothing plays yet
+    const std::string first = all.empty() ? "auto" : std::to_string(all[0].id);
+    if (!mix && !audioMixed_ && mpvx::GetStr(mpv_, "aid") == (plan.empty() ? first : plan)) {
+        audioPlan_ = plan;  // that track plays already
+        return;
+    }
+    const double due = AfterSwitch();
+    double pos = mpvx::GetDouble(mpv_, "time-pos", -1);  // -1: nothing plays yet
+    if (due >= 0) pos = std::min(pos, due);              // the last switch may have made it jump already
     mpvx::SetStr(mpv_, "lavfi-complex", mix ? plan.c_str() : "");
     if (!mix) {
         // Without the graph no track is selected any more, and "auto" doesn't select one mid-file. mpv ignores a value
         // that it was given before, even if the graph has taken over since, so it gets another one first. "auto" is for a
         // file without sound: libmpv goes on to it by itself in a folder or an archive.
-        const std::string first = all.empty() ? "auto" : std::to_string(all[0].id);
         mpvx::SetStr(mpv_, "aid", "no");
         mpvx::SetStr(mpv_, "aid", (plan.empty() ? first : plan).c_str());
     }
@@ -1012,7 +1021,15 @@ void App::ApplyAudioMix() {
     audioMixed_ = mix ? (int)play.size() : 0;
     util::TimingLog(("audio: " + (plan.empty() ? "first track" : plan)).c_str());
     // mpv would go on at the next keyframe, 4 s later in some recordings.
-    if (pos >= 0) mpvx::CmdAsync(mpv_, {"seek", std::to_string(pos).c_str(), "absolute+exact"});
+    if (pos >= 0) SeekTo(pos, true);
+    switchedAt_ = pos;  // it still does that sometimes: checked whenever playback restarts
+    switchedTick_ = GetTickCount();
+}
+
+// Where playback should be by now when the tracks were switched a moment ago, else -1.
+double App::AfterSwitch() const {
+    const DWORD ms = GetTickCount() - switchedTick_;
+    return switchedAt_ < 0 || ms > 2000 ? -1 : switchedAt_ + (bar_.paused ? 0 : ms / 1000.0 * bar_.speed);
 }
 
 void App::ShowAudioMix() {
@@ -1123,6 +1140,7 @@ void App::DoAction(Act a) {
                 if (it != k.begin()) target = *(it - 1);
             }
             if (target >= 0) {
+                switchedAt_ = -1;
                 char ts[32];
                 snprintf(ts, sizeof ts, "%.3f", target);
                 mpvx::CmdAsync(mpv_, {"osd-msg", "seek", ts, "absolute+exact"});
@@ -1151,8 +1169,10 @@ void App::DoAction(Act a) {
         if (!markers_.Empty()) {
             if (!JumpMarker(a == Act::NextChapter ? 1 : -1, true) && !StepPlaylist(a == Act::NextChapter ? 1 : -1))
                 StepFile(a == Act::NextChapter ? 1 : -1);
-        } else if (!bar_.chapters.empty()) mpvx::CmdAsync(mpv_, {"osd-msg", "add", "chapter", a == Act::NextChapter ? "1" : "-1"});
-        else if (!StepPlaylist(a == Act::NextChapter ? 1 : -1)) StepFile(a == Act::NextChapter ? 1 : -1);
+        } else if (!bar_.chapters.empty()) {
+            switchedAt_ = -1;
+            mpvx::CmdAsync(mpv_, {"osd-msg", "add", "chapter", a == Act::NextChapter ? "1" : "-1"});
+        } else if (!StepPlaylist(a == Act::NextChapter ? 1 : -1)) StepFile(a == Act::NextChapter ? 1 : -1);
         break;
     case Act::NextFile: if (!StepPlaylist(1)) StepFile(1); break;
     case Act::PrevFile: if (!StepPlaylist(-1)) StepFile(-1); break;

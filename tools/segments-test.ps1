@@ -10,7 +10,17 @@ using System.Runtime.InteropServices;
 public static class SegT {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);
   public static uint Front() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
+  // What Windows sends (WM_ACTIVATEAPP) when the user goes on to a window of another program, without going there.
+  public static bool Use(uint process, string cls) {
+    for (var h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, cls, null); h != IntPtr.Zero; h = FindWindowEx(IntPtr.Zero, h, cls, null)) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == process) { SendMessage(h, 0x1C, (IntPtr)1, IntPtr.Zero); return true; }
+    }
+    return false;
+  }
 }
 "@
 $work = Join-Path $env:TEMP "fastplay-segments-$([guid]::NewGuid().ToString('N'))"
@@ -44,6 +54,10 @@ function Send($copy, [string[]]$commands) {
         & (Join-Path $PSScriptRoot 'fpctl.ps1') -ProcessId $copy.Process.Id -Instance segments -Command $c
         Start-Sleep -Milliseconds 250
     }
+}
+function Use-Copy($copy) {
+    if (-not [SegT]::Use([uint32]$copy.Process.Id, 'FastPlay.Main.segments')) { throw 'a test copy has no window' }
+    Start-Sleep -Milliseconds 250
 }
 function Add-Segment($copy, [int]$from, [int]$to) { Send $copy "seek $from", 'edit add', "seek $to", 'edit setend' }
 function Close-Copy($copy) {
@@ -91,6 +105,37 @@ try {
     Send $emptied 'edit save', 'edit clear'
     Close-Copy $emptied
     Check-Reopened 'all deleted after Ctrl+S' ''
+
+    $used = Open-Copy; $unused = Open-Copy
+    Add-Segment $used 1 3
+    Close-Copy $unused; Close-Copy $used
+    Check-Reopened 'the used window is closed last' '1-3'
+
+    $first = Open-Copy; $second = Open-Copy
+    Add-Segment $first 5 7
+    Use-Copy $second
+    Add-Segment $second 9 11
+    Use-Copy $first
+    Add-Segment $first 13 15
+    Close-Copy $second; Close-Copy $first
+    Check-Reopened 'used by turns' '1-3 5-7 9-11 13-15'
+
+    $viewed = Open-Copy; $other = Open-Copy
+    Send $viewed 'action edit_mode'
+    Add-Segment $other 17 19
+    Send $viewed 'action edit_mode'
+    Add-Segment $viewed 21 23
+    Close-Copy $other; Close-Copy $viewed
+    Check-Reopened 'back in Edit mode after the other window was used' '1-3 5-7 9-11 13-15 17-19 21-23'
+
+    # Another program has the file open, so it can't be written: the segments are saved with the next change.
+    $blocked = Open-Copy
+    $file = Get-ChildItem (Join-Path $work 'projects') -Filter *.llc | Select-Object -First 1
+    $hold = [IO.File]::Open($file.FullName, 'Open', 'Read', 'Read')
+    Add-Segment $blocked 25 27
+    $hold.Close()
+    Close-Copy $blocked
+    Check-Reopened 'the saved file was in use for a while' '1-3 5-7 9-11 13-15 17-19 21-23 25-27'
 } finally {
     foreach ($c in $copies) { if (-not $c.Process.HasExited) { Stop-Process -Id $c.Process.Id -Force; $c.Process.WaitForExit(5000) | Out-Null } }
     Remove-Item $work -Recurse -Force

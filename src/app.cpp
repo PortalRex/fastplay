@@ -262,7 +262,7 @@ double App::PrepareOpen(const std::wstring& path) {
     ResumeStore::Stat(path, &fileSize_, &fileMtime_);
     loadSerial_++;
     firstFrameLogged_ = false;
-    exactSeekAfterOpen_ = -1;
+    exactSeekAfterOpen_ = switchedAt_ = -1;
     fitPending_ = true;
     indexReady_ = false;
     index_ = MediaIndex{};
@@ -357,7 +357,7 @@ void App::SaveResume() {
 }
 
 void App::CloseFile() {
-    if (EditActive()) editor_->OnFileClosed();
+    if (editor_) editor_->OnFileClosed();  // in View mode too: what it still holds doesn't fit an overwritten file
     SaveResume();
     RetireThumbnails();
     ResetAvDelay();
@@ -520,6 +520,12 @@ void App::DrainEvents() {
             }
             {
                 double p = mpvx::GetDouble(mpv_, "time-pos", bar_.pos);
+                if (const double due = AfterSwitch(); due >= 0 && p > due + 0.1) {
+                    util::TimingLog("tracks switched: seeking again");
+                    SeekTo(due, true);
+                    switchedAt_ = due;
+                    switchedTick_ = GetTickCount();
+                }
                 ReleaseSeekHold(p);
                 if (!SeekHeld()) bar_.pos = p;
                 char b[96];

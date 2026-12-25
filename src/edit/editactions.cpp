@@ -131,11 +131,15 @@ std::string ReadAll(const std::wstring& path) {
     return s;
 }
 
+// Writes a temporary file and swaps it in, so that a full disk never leaves an empty file where a good one was.
 bool WriteAll(const std::wstring& path, const std::string& data) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    const std::wstring tmp = path + L".tmp";
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     f.write(data.data(), (std::streamsize)data.size());
     f.close();  // writes what is still buffered, so a full disk shows here
-    return (bool)f;
+    if (f && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    TryDelete(tmp);
+    return false;
 }
 
 // DiskInfo.cs: which physical disk a path is on and whether it spins.
@@ -1316,13 +1320,26 @@ static std::wstring SavedSegments(const std::wstring& media) {
 
 // An autosave without segments is only there to keep older ones from coming back: FastCut's, or the project next to the clip.
 static bool WriteAutosave(const std::wstring& media, const std::vector<Segment>& segs) {
+    if (util::TestMode() && !util::HasTestData()) return true;
     const std::wstring p = segio::AutosavePath(media);
     if (segs.empty() && !FileExists(segio::LegacyAutosavePath(media)) && !FileExists(ProjectNextTo(media))) {
         TryDelete(p);
-        return true;
+        return !FileExists(p);  // another program may have it open: the next change or closing tries again
     }
     SHCreateDirectoryExW(nullptr, util::DirName(p).c_str(), nullptr);
-    return WriteAll(p, segio::WriteProject(media, segs));
+    if (!WriteAll(p, segio::WriteProject(media, segs))) return false;
+    // The newer file counts, and that is this one, also when the clock was set back since the project was saved.
+    uint64_t size = 0, project = 0, autosave = 0;
+    if (ResumeStore::Stat(ProjectNextTo(media), &size, &project) && ResumeStore::Stat(p, &size, &autosave) && autosave <= project) {
+        const FILETIME later = {(DWORD)(project + 1), (DWORD)((project + 1) >> 32)};
+        HANDLE h = CreateFileW(p.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            SetFileTime(h, nullptr, nullptr, &later);
+            CloseHandle(h);
+        }
+    }
+    return true;
 }
 
 std::vector<Segment> Editor::LoadAutosave(const std::wstring& path) {
@@ -1335,12 +1352,43 @@ std::vector<Segment> Editor::LoadAutosave(const std::wstring& path) {
     }
 }
 
+uint64_t Editor::AutosaveTime() const {
+    uint64_t size = 0, time = 0;
+    return ResumeStore::Stat(segio::AutosavePath(file_), &size, &time) ? time : 0;
+}
+
+// Another window may have changed this file's segments since this one was last used: what is saved is shown here too.
+void Editor::TakeSavedSegments() {
+    if (!s_.autoSaveProject || !media_ || AutosaveTime() == savedTime_) return;  // nobody else has written it
+    if (segio::WriteProject(file_, segs_) != savedProject_) return;              // unsaved changes stay
+    try {
+        const uint64_t time = AutosaveTime();
+        const std::wstring src = SavedSegments(file_);
+        std::vector<Segment> segs;
+        if (!src.empty()) segs = segio::ReadProject(ReadAll(src), media_->duration);
+        const std::string project = segio::WriteProject(file_, segs);
+        savedTime_ = time;
+        if (project == savedProject_) return;
+        PushUndo();
+        segs_ = Colorize(std::move(segs));
+        savedProject_ = project;
+        SegmentsChanged();
+    } catch (...) {  // can't be read right now
+    }
+}
+
 void Editor::SaveAutosave() {
-    if (!s_.autoSaveProject || file_.empty() || !media_ || (util::TestMode() && !util::HasTestData())) return;
+    if (!s_.autoSaveProject || file_.empty() || !media_) return;
     try {
         // Only what was changed here: another window may have saved newer segments of this file in the meantime.
         const std::string project = segio::WriteProject(file_, segs_);
-        if (project != savedProject_ && WriteAutosave(file_, segs_)) savedProject_ = project;
+        if (project == savedProject_) return;
+        if (!WriteAutosave(file_, segs_)) {
+            if (created_) SetStatus(L"Could not save the segments of this clip (is the disk full?)");
+            return;
+        }
+        savedProject_ = project;
+        savedTime_ = AutosaveTime();
     } catch (const EditError& e) {
         ff::AddLog(L"Autosave failed: " + e.msg);
     } catch (...) {
@@ -1435,10 +1483,12 @@ void Editor::ExportSegmentsAs() {
 
 // ------------------------------------------------------------------------------------------------ export & tools
 
-std::vector<Marker> Editor::MarkersAfterCut(const std::vector<Segment>& list, const std::wstring& cutMode,
-                                            double speed) const {
+std::vector<Marker> Editor::MarkersAfterCut(const std::wstring& media, const std::vector<Segment>& list,
+                                            const std::wstring& cutMode, double speed) const {
     // The pieces follow each other in list order; a keyframe cut starts each one at the keyframe before its start.
     std::vector<Marker> out;
+    MarkerList own;
+    own.Load(media);  // the window may show another file by now
     double offset = 0;
     for (const Segment& g : list) {
         double start = g.start;
@@ -1446,7 +1496,7 @@ std::vector<Marker> Editor::MarkersAfterCut(const std::vector<Segment>& list, co
             auto it = std::upper_bound(kf_.pts.begin(), kf_.pts.end(), g.start + 0.0005);
             if (it != kf_.pts.begin()) start = std::min(start, *(it - 1));
         }
-        for (const Marker& mk : app_->markers_.Items())
+        for (const Marker& mk : own.Items())
             if (mk.t >= start && mk.t < g.end) out.push_back({(offset + mk.t - start) / speed, mk.label});
         offset += g.end - start;
     }
@@ -1605,8 +1655,8 @@ std::pair<std::wstring, std::wstring> Editor::ReplaceSource(Exporter& ex, const 
     // The UI thread notes where the markers land, then closes the file (playback, thumbnails, scanners).
     auto released = std::make_shared<std::promise<std::vector<Marker>>>();
     auto ready = released->get_future();
-    Post([this, released, list, cutMode = settings.cutMode, speed] {
-        std::vector<Marker> moved = MarkersAfterCut(list, cutMode, speed);
+    Post([this, released, src, list, cutMode = settings.cutMode, speed] {
+        std::vector<Marker> moved = MarkersAfterCut(src, list, cutMode, speed);
         app_->CloseFile();
         released->set_value(std::move(moved));
     });

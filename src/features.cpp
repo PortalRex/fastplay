@@ -856,7 +856,7 @@ bool App::ExtraAction(Act a) {
         return true;
     case Act::OsdFilename: if (!path_.empty()) mpvx::ShowText(mpv_, util::FileName(path_), 2000); return true;
     case Act::SubLinePrev: mpvx::CmdAsync(mpv_, {"sub-seek", "-1"}); return true;
-    case Act::SubLineNext: mpvx::CmdAsync(mpv_, {"sub-seek", "1"}); return true;
+    case Act::SubLineNext: switchedAt_ = -1; mpvx::CmdAsync(mpv_, {"sub-seek", "1"}); return true;
     case Act::SubShiftUp: mpvx::CmdAsync(mpv_, {"osd-msg", "sub-step", "-1"}); return true;
     case Act::SubShiftDown: mpvx::CmdAsync(mpv_, {"osd-msg", "sub-step", "1"}); return true;
     case Act::Zoom25: ResizeToVideo(0.25, false); return true;

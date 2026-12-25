@@ -100,6 +100,8 @@ bool CopyFits(const std::wstring& extIn, const StreamInfo& st) {
         if (ext == L".ts") return OneOf(c, {"aac", "mp3", "mp2", "ac3", "eac3", "opus"});
         if (ext == L".mp4" || ext == L".m4v") return !pcm && !OneOf(c, {"vorbis", "wmav2", "cook"});
         if (ext == L".avi") return pcm || OneOf(c, {"mp3", "mp2", "ac3", "aac"});
+        // ffmpeg's Matroska writer knows no other PCM (Blu-ray, DVD, some QuickTime sound), nor QuickTime's ADPCM.
+        if (ext == L".mka") return pcm ? OneOf(c, {"pcm_u8", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be", "pcm_f32le", "pcm_f64le", "pcm_alaw", "pcm_mulaw"}) : c != "adpcm_ima_qt";
         return true;
     }
     return true;
@@ -227,9 +229,9 @@ struct TempFiles {
     std::vector<std::wstring> paths;
     std::wstring Add(std::wstring p) { paths.push_back(p); return p; }
     ~TempFiles() {
-        for (auto& p : paths) {
-            try { TryDelete(p); } catch (...) {}
-        }
+        // After a cancel ffmpeg may still be closing its output (a package manager's ffmpeg.exe only starts the real one).
+        for (auto& p : paths)
+            for (int i = 0; i < 100 && !DeleteFileW(p.c_str()) && GetLastError() == ERROR_SHARING_VIOLATION; i++) Sleep(20);
     }
 };
 
@@ -518,6 +520,9 @@ struct Exporter::Impl {
         Add(a, {L"-map_metadata", s.preserveMetadata ? L"0" : L"-1"});
         Add(a, {L"-map_chapters", s.preserveChapters ? L"0" : L"-1"});
         if (s.avoidNegativeTs) Add(a, {L"-avoid_negative_ts", L"make_zero"});
+        // Joining takes the time base of the first piece. A piece that begins at a keyframe is copied with the source's,
+        // the others come from MPEG-TS, and then one of them would play at the wrong speed.
+        if (s.merge && CutModeUsed() == L"smart" && Mp4Like(ext)) Add(a, {L"-video_track_timescale", L"90000"});
         Add(a, FastStartArgs(s.fastStart, ext, dur, sts));
         return a;
     }
@@ -1113,16 +1118,23 @@ struct Exporter::Impl {
         // Each piece's own audio/video length: the container duration can be stretched by a subtitle cue
         // running past the cut, which would otherwise leave a gap before the next piece.
         std::vector<double> lengths;
+        bool complete = true;  // every piece has all the sound tracks
         for (auto& t : temps) {
-            double d = 0;
+            MediaInfo piece;
             try {
-                d = Probe(t, ct).MediaDuration();
+                piece = Probe(t, ct);
             } catch (const Cancelled&) {
                 throw;
             } catch (const std::exception&) {
             }
-            lengths.push_back(d);
+            lengths.push_back(piece.MediaDuration());
+            complete = complete && SoundTracks(piece) == AudioKept();
         }
+        // Joining takes the tracks of the first piece, and MP4 leaves out a track that has no sound in a piece (a Matroska
+        // piece without any sound can't be read at all). Mixed one by one, all pieces have the same single track.
+        const bool mixed = MixAudio() && !complete;
+        for (int i = 0; mixed && i < n; i++)
+            MixTracks(temps[i], temps[i], lengths[i] > 0 ? lengths[i] : segs[i].Duration() / speed, 0.9, 0, ct, true);
         std::string text = "ffconcat version 1.0\n";
         for (int i = 0; i < n; i++) {
             text += "file '" + util::Utf8(ConcatPath(temps[i])) + "'\n";
@@ -1148,7 +1160,9 @@ struct Exporter::Impl {
         }
         Add(a, {L"-map", L"0", L"-c", L"copy", L"-map_chapters", chapters ? L"1" : L"-1"});
         if (!transcode) Add(a, HevcTag(ext));
-        Add(a, FastStartFor(s.fastStart, ext, total / speed + 1, KeptStreams()));
+        if (util::Lower(ext) == L".flac") Add(a, {L"-c:a", L"flac"});  // copied, it would keep the first piece's length
+        if (mixed && Mp4Like(ext)) Add(a, {L"-movflags", L"+faststart"});  // like MixTracks: nothing writes this file again
+        else Add(a, FastStartFor(s.fastStart, ext, total / speed + 1, KeptStreams()));
         a.push_back(outPath);
         RunFf(a, total / speed, 0.9, 0.1, L"Merging", ct);
     }
@@ -1165,33 +1179,68 @@ struct Exporter::Impl {
     bool CutsForMix() const { return HoldsOneTrack() && AudioKept() >= 2; }
     bool MixAudio() const { return (AddsSoundUp() || HoldsOneTrack()) && AudioKept() >= 2; }
 
-    // Writes 'cut' to 'path' with its audio tracks summed into one (video and subtitles copied). Both can be the same file.
-    void MixTracks(const std::wstring& cut, const std::wstring& path, double dur, double baseFrac, double span, Cancel* ct) const {
+    static int SoundTracks(const MediaInfo& in) {
+        return (int)std::count_if(in.streams.begin(), in.streams.end(), [](auto& st) { return st.type == "audio"; });
+    }
+
+    // Writes 'cut' to 'path' with its audio tracks summed into one (video and subtitles copied). Both can be the same file,
+    // which stays as it is when it has a single track (unless 'always').
+    // Returns where the file is: another window can have taken the name in the meantime.
+    std::wstring MixTracks(const std::wstring& cut, std::wstring path, double dur, double baseFrac, double span, Cancel* ct, bool always = false) const {
         // What is in the cut counts, not what was asked for: a keyframe cut is longer than its segment, and a track that
         // ends before the segment starts isn't in it.
-        const MediaInfo in = Probe(cut, ct);
-        const int n = (int)std::count_if(in.streams.begin(), in.streams.end(), [](auto& st) { return st.type == "audio"; });
-        if (n < 2 && cut == path) return;
-        if (n < 1) throw EditError(L"There is no sound in this part");
-        std::wstring ext = util::Lower(Ext(path)), graph;
-        for (int i = 0; i < n; i++) graph += L"[0:a:" + I(i) + L"]";
+        MediaInfo in;
+        try {
+            in = Probe(cut, ct);
+        } catch (const EditError&) {  // a Matroska file without a single packet: every track ended before this part
+        }
+        const int n = SoundTracks(in);
+        if (n < 2 && cut == path && !always) return path;
+        std::wstring ext = util::Lower(Ext(path)), graph, inputs;
+        const bool inStereo = always || std::any_of(in.streams.begin(), in.streams.end(), [](auto& st) { return st.type == "audio" && st.channels > 1; });
+        int i = 0;
+        for (auto& st : in.streams) {
+            if (st.type != "audio") continue;
+            const std::wstring name = L"[t" + I(i) + L"]";
+            // amix adds the tracks up from their first samples on, so one that starts late needs silence in front of it.
+            graph += L"[0:a:" + I(i++) + L"]aresample=async=1:first_pts=0";
+            // ffmpeg would make a mono track 3 dB quieter for stereo. It is to be as loud as it was on its own.
+            if (st.channels == 1 && inStereo) graph += L",pan=stereo|c0=c0|c1=c0";
+            graph += name + L";";
+            inputs += name;
+        }
+        graph += inputs;
         // normalize=0: plain sum, so neither track gets quieter than it was on its own. duration=longest: the first track
         // may end before the others. It pads the clip with ~0.4 s of silence, which -t cuts off again.
         graph += L"amix=inputs=" + I(n) + L":duration=longest:normalize=0[a]";
+        const std::wstring silence = L"anullsrc=r=48000:cl=stereo:d=" + Num(dur) + L",aformat=fltp";  // no sound here: the other parts still go on
+        if (!n) graph = silence + L"[a]";
         Args codec = AudioCodecFor(ext);
-        std::wstring tmp = TempBase(util::DirName(path)) + ext;
+        if (always) Add(codec, {L"-ar", L"48000", L"-ac", L"2"});  // pieces to be joined need the same format
+        TempFiles temps;
+        const std::wstring tmp = temps.Add(TempBase(util::DirName(path)) + ext);
         Args a = Head();
-        Add(a, {L"-i", cut, L"-filter_complex", graph, L"-map", L"0:v?", L"-map", L"[a]", L"-map", L"0:s?", L"-c", L"copy"});
+        Add(a, in.streams.empty() ? Args{L"-f", L"lavfi", L"-i", silence} : Args{L"-i", cut});
+        Add(a, {L"-filter_complex", graph, L"-map", L"0:v?", L"-map", L"[a]", L"-map", L"0:s?", L"-c", L"copy"});
         Add(a, codec);
         Add(a, {L"-map_metadata", L"0", L"-map_chapters", L"0"});
-        if (in.MediaDuration() > 0) Add(a, {L"-t", Num(in.MediaDuration())});
+        if (SoundOnly(ext)) Add(a, {L"-disposition:v", L"attached_pic"});  // Matroska doesn't tell which picture is the cover
+        double end = 0;  // where the last track ends, not how long one is: the picture can start later than the sound
+        for (auto& st : in.streams)
+            if (st.duration > 0 && (st.type == "audio" || (st.type == "video" && !st.isCoverArt)))
+                end = std::max(end, st.startTime - in.startTime + st.duration);
+        if (in.duration > 0.001) end = std::min(end, in.duration);  // Matroska notes a track's end, not its length
+        if (end > 0) Add(a, {L"-t", Num(end)});
         if (Mp4Like(ext)) Add(a, {L"-movflags", L"+faststart"});
         a.push_back(tmp);
         RunFf(a, dur, baseFrac, span, L"Mixing " + I(n) + L" audio tracks", ct);
-        if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            TryDelete(tmp);
-            throw EditError(L"Could not replace " + util::FileName(path) + L" with the mixed version");
+        const bool replace = cut == path;
+        while (!MoveFileExW(tmp.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) {
+            if (replace || GetLastError() != ERROR_ALREADY_EXISTS)
+                throw EditError(L"Could not replace " + util::FileName(path) + L" with the mixed version");
+            path = UniquePath(path);
         }
+        return path;
     }
 
     std::vector<std::wstring> Run(const std::vector<Segment>& segs, Cancel* ct) {
@@ -1222,7 +1271,7 @@ struct Exporter::Impl {
         transcode = NeedsReencode(m, s, streams, (merged ? sum : longest) / speed);
         long long limit = LimitBytes(s);
         if (merged) {
-            const std::wstring outPath = OutName(s.mergeTemplate, nullptr, 0, 1);
+            std::wstring outPath = OutName(s.mergeTemplate, nullptr, 0, 1);
             TempFiles temps;
             const std::wstring cut = CutsForMix() ? temps.Add(TempBase(OutDir()) + L".mka") : outPath;
             Merge(segs, cut, ct);
@@ -1232,7 +1281,7 @@ struct Exporter::Impl {
                 TryDelete(outPath);
                 Merge(segs, outPath, ct);
             }
-            if (MixAudio()) MixTracks(cut, outPath, sum / speed, 0.97, 0.03, ct);
+            if (MixAudio()) outPath = MixTracks(cut, outPath, sum / speed, 0.97, 0.03, ct);
             return {outPath};
         }
         std::vector<std::wstring> outputs;
@@ -1248,7 +1297,7 @@ struct Exporter::Impl {
                 rateFactor *= limit * 0.94 / FileSize(path);
                 CutOne(segs[i], path, (double)i / n, 1.0 / n, msg + L" (fitting the size limit)", ct);
             }
-            if (MixAudio()) MixTracks(cut, path, segs[i].Duration() / speed, (i + 0.97) / n, 0.03 / n, ct);
+            if (MixAudio()) path = MixTracks(cut, path, segs[i].Duration() / speed, (i + 0.97) / n, 0.03 / n, ct);
             outputs.push_back(path);
         }
         return outputs;

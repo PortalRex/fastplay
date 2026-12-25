@@ -319,6 +319,9 @@ private:
 
     std::string audioPlan_;  // what mpv was told to play for this file: a mix graph, one track, or "" (its own choice)
     int audioMixed_ = 0;     // how many tracks that graph adds up
+    double switchedAt_ = -1; // where playback was when the tracks were switched last (-1: somebody has sought since) ...
+    DWORD switchedTick_ = 0; // ... and when that was
+    double AfterSwitch() const;
 
     // Fix delay
     std::thread avsyncThread_;

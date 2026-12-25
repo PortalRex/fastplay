@@ -51,6 +51,7 @@ public:
     void JumpTo(double t) { Seek(t); }               // marker navigation (View-mode keys fall through)
     double Position() const { return Pos(); }
     void MarkersChanged();                           // App's marker list changed: redraw the timeline
+    void TakeSavedSegments();                        // this window is used again
 
     // TimelineThumbs
     std::shared_ptr<const Thumb> Get(double t, double tol) override;
@@ -158,8 +159,10 @@ private:
     void SetAllTracks(bool on);
     void ShowStreamInfo();
     std::vector<Segment> LoadAutosave(const std::wstring& path);
+    uint64_t AutosaveTime() const;
     void SaveAutosave();
     std::string savedProject_;  // the segments as this window last loaded or saved them
+    uint64_t savedTime_ = 0;    // when the autosave was written then: another window may have written it since
     void SaveProject();
     void LoadProjectDialog();
     void ImportSegments();
@@ -167,7 +170,8 @@ private:
     void Export(bool onlySelected, bool overwrite = false);
     // Overwrite export, on the UI thread once the edited file is written and checked: where the source's markers
     // land in it, then let go of the source so it can be replaced.
-    std::vector<Marker> MarkersAfterCut(const std::vector<Segment>& list, const std::wstring& cutMode, double speed) const;
+    std::vector<Marker> MarkersAfterCut(const std::wstring& media, const std::vector<Segment>& list,
+                                        const std::wstring& cutMode, double speed) const;
     // Export job thread: checks the one written file, has the UI let go of the source, swaps it in, reopens.
     std::pair<std::wstring, std::wstring> ReplaceSource(class Exporter& ex, const MediaInfo& m,
                                                         const std::vector<Segment>& list, const EditSettings& settings,

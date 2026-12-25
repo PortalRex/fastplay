@@ -70,7 +70,11 @@ void MarkerList::Save() const {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return;
         f << out.str();
-        if (!f) return;
+        f.close();  // writes what is still buffered, so a full disk shows here
+        if (!f) {
+            DeleteFileW(tmp.c_str());
+            return;
+        }
     }
     MoveFileExW(tmp.c_str(), file_.c_str(), MOVEFILE_REPLACE_EXISTING);
 }

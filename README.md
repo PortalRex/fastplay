@@ -170,7 +170,8 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
   details, FFmpeg log (F12).
 - **Projects**: segments auto-save per file in `%APPDATA%\FastPlay\projects` (FastCut's file format and names). Segments
   that FastCut saved (`%APPDATA%\FastCut\projects`) still load; that folder is only read. Ctrl+S saves
-  `<name>-proj.llc` next to the file, and opening the file loads whichever of the two is newer;
+  `<name>-proj.llc` next to the file, and opening the file loads whichever of the two is newer. Two windows on one file
+  share its segments: going to a window shows what the other one has changed;
   load `.llc` (also by dropping it); import / export segments as CSV, YouTube chapters, CUE, SRT, MPlayer EDL,
   FFmpeg metadata, LosslessCut projects.
 - **Batch export** (Files tab): every file with the current segments, each file's saved segments, or a start/end trim.
@@ -323,8 +324,10 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
   `FASTPLAY_EDIT_OUT` (else FastPlay's cache folder), confirmation dialogs are skipped and message boxes are logged.
 - `tools\media-test.ps1 -Files a.mov,b.mkv`: per file, first frame, libmpv's view against ffprobe (format, codecs,
   hwdec, length), a seek to the middle, Edit mode (probe + keyframes) and a 5 s keyframe-cut export into `-OutDir`.
-- `tools\segments-test.ps1`: a clip's segments survive two windows on it, changes after Ctrl+S, and stay deleted when all
-  of them are deleted.
+- `tools\segments-test.ps1`: a clip's segments survive two windows on it, changes after Ctrl+S and a file that can't be
+  written for a while, and stay deleted when all of them are deleted.
+- `tools\edit-tests\build-export.cmd` builds `test_export.exe`, which exports in every mode and measures the results. Its
+  groups (`modes`, `tracks`, `times`, `speeds`, `tools`, `big`) can run at the same time, one name per call.
 - `tools\ui-mouse-test.ps1 -File <long video>`: 19 click/drag checks (seekbar click and drag, play button, volume
   slider, click/wheel/double-click on the video, Edit-mode timeline seek, drag-create, move, both edges, undo/redo,
   selection, wheel zoom, segment cards). It drives a hidden test copy with mouse window messages only
