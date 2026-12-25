@@ -32,6 +32,7 @@ double MsSinceProcessStart();
 void TimingLog(const char* what);  // appends to FASTPLAY_TIMING file when set
 bool TestMode();                   // FASTPLAY_TEST=1 or visible: muted, never activates, no settings/history writes
 bool TestOffScreen();              // FASTPLAY_TEST=1: and placed off every screen
+bool HasTestData();                // FASTPLAY_DATA=<folder>: a test copy's own data folder; it saves segments there
 // Test copies are driven with mouse window messages (tools\fpmouse.ps1), without a real button press, so Windows
 // takes the mouse capture straight back; drags then keep going until the WM_LBUTTONUP the test sends.
 inline bool KeepDragOnCaptureLoss() { return TestMode(); }

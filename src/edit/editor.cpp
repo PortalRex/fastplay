@@ -1064,6 +1064,7 @@ void Editor::OnLoaded(LoadResult* raw, unsigned serial) {
     media_ = r->media;
     util::TimingLog("edit: media probed");
     segs_ = LoadAutosave(file_);
+    savedProject_ = segio::WriteProject(file_, segs_);
     nextColor_ = (int)segs_.size();
     if (!pendingProject_.empty()) {
         std::wstring llc;

@@ -134,6 +134,7 @@ std::string ReadAll(const std::wstring& path) {
 bool WriteAll(const std::wstring& path, const std::string& data) {
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     f.write(data.data(), (std::streamsize)data.size());
+    f.close();  // writes what is still buffered, so a full disk shows here
     return (bool)f;
 }
 
@@ -1301,10 +1302,32 @@ static std::wstring ProjectNextTo(const std::wstring& media) {
     return base + L"-proj.llc";
 }
 
+// The file with a clip's segments: its autosave or the project next to it, whichever was written last. Empty: none.
+static std::wstring SavedSegments(const std::wstring& media) {
+    auto written = [](const std::wstring& file) {
+        uint64_t size = 0, time = 0;
+        ResumeStore::Stat(file, &size, &time);
+        return time;
+    };
+    const std::wstring project = ProjectNextTo(media), autosave = segio::FindAutosave(media);
+    if (!FileExists(project)) return autosave;
+    return !autosave.empty() && written(autosave) > written(project) ? autosave : project;
+}
+
+// An autosave without segments is only there to keep older ones from coming back: FastCut's, or the project next to the clip.
+static bool WriteAutosave(const std::wstring& media, const std::vector<Segment>& segs) {
+    const std::wstring p = segio::AutosavePath(media);
+    if (segs.empty() && !FileExists(segio::LegacyAutosavePath(media)) && !FileExists(ProjectNextTo(media))) {
+        TryDelete(p);
+        return true;
+    }
+    SHCreateDirectoryExW(nullptr, util::DirName(p).c_str(), nullptr);
+    return WriteAll(p, segio::WriteProject(media, segs));
+}
+
 std::vector<Segment> Editor::LoadAutosave(const std::wstring& path) {
     try {
-        std::wstring llc = ProjectNextTo(path);
-        std::wstring src = FileExists(llc) ? llc : segio::FindAutosave(path);  // a project next to the file wins
+        std::wstring src = SavedSegments(path);
         if (src.empty()) return {};
         return Colorize(segio::ReadProject(ReadAll(src), media_ ? media_->duration : 0));
     } catch (...) {
@@ -1313,21 +1336,11 @@ std::vector<Segment> Editor::LoadAutosave(const std::wstring& path) {
 }
 
 void Editor::SaveAutosave() {
-    if (!s_.autoSaveProject || file_.empty() || !media_ || util::TestMode()) return;
+    if (!s_.autoSaveProject || file_.empty() || !media_ || (util::TestMode() && !util::HasTestData())) return;
     try {
-        std::wstring p = segio::AutosavePath(file_);
-        if (segs_.empty()) {
-            // FastCut's old autosave is never touched, so an empty project here keeps it from coming back.
-            if (FileExists(segio::LegacyAutosavePath(file_))) {
-                SHCreateDirectoryExW(nullptr, util::DirName(p).c_str(), nullptr);
-                WriteAll(p, segio::WriteProject(file_, segs_));
-            } else {
-                TryDelete(p);
-            }
-            return;
-        }
-        SHCreateDirectoryExW(nullptr, util::DirName(p).c_str(), nullptr);
-        WriteAll(p, segio::WriteProject(file_, segs_));
+        // Only what was changed here: another window may have saved newer segments of this file in the meantime.
+        const std::string project = segio::WriteProject(file_, segs_);
+        if (project != savedProject_ && WriteAutosave(file_, segs_)) savedProject_ = project;
     } catch (const EditError& e) {
         ff::AddLog(L"Autosave failed: " + e.msg);
     } catch (...) {
@@ -1606,7 +1619,7 @@ std::pair<std::wstring, std::wstring> Editor::ReplaceSource(Exporter& ex, const 
     std::wstring kept = err.empty() ? src : keepEdited();
     Post([this, src, moved, ok = err.empty()] {
         if (ok) {
-            DeleteFileW(segio::AutosavePath(src).c_str());  // the old cut's segments don't fit the new file
+            WriteAutosave(src, {});  // the old cut's segments don't fit the new file
             MarkerList ml;
             ml.Load(src);
             ml.RemoveAll();
@@ -1877,8 +1890,7 @@ void Editor::BatchExport() {
                     s.end = m.duration - settings.batchTrimEnd;
                     list.push_back(s);
                 } else if (settings.batchMode == L"saved") {
-                    std::wstring llc = ProjectNextTo(path);
-                    std::wstring src = FileExists(llc) ? llc : segio::FindAutosave(path);
+                    std::wstring src = SavedSegments(path);
                     if (!src.empty()) list = segio::ReadProject(ReadAll(src), m.duration);
                     if (list.empty()) {
                         Segment s;

@@ -159,6 +159,7 @@ private:
     void ShowStreamInfo();
     std::vector<Segment> LoadAutosave(const std::wstring& path);
     void SaveAutosave();
+    std::string savedProject_;  // the segments as this window last loaded or saved them
     void SaveProject();
     void LoadProjectDialog();
     void ImportSegments();

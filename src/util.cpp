@@ -36,8 +36,17 @@ static std::wstring EnvDir(const wchar_t* name) {
     return (n && n < std::size(buf)) ? std::wstring(buf, n) : ExeDir();
 }
 
+static std::wstring TestData() {
+    wchar_t buf[MAX_PATH];
+    DWORD n = TestMode() ? GetEnvironmentVariableW(L"FASTPLAY_DATA", buf, MAX_PATH) : 0;
+    return n && n < MAX_PATH ? std::wstring(buf, n) : std::wstring();
+}
+
+bool HasTestData() { return !TestData().empty(); }
+
 const std::wstring& DataDir() {
     static std::wstring dir = [] {
+        if (std::wstring test = TestData(); !test.empty()) return test;
         std::wstring exe = ExeDir();
         if (GetFileAttributesW((exe + L"\\fastplay.ini").c_str()) != INVALID_FILE_ATTRIBUTES) return exe;
         std::wstring d = EnvDir(L"APPDATA") + L"\\FastPlay";
