@@ -7,6 +7,7 @@
 #include "../../src/edit/ffrun.h"
 #include "../../src/edit/media.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -106,11 +107,12 @@ static double Loudness(const std::wstring& path) {
     return at == std::string::npos ? 0 : atof(r.err.c_str() + at + 12);
 }
 
-// When a tone is heard for the first time in a file's first audio track, in seconds; -1 if it isn't in there. Some players
-// don't look at the times in the file and play one packet after the other: 'inARow'.
+// When a tone of 0.1 is heard for the first time in a file's first audio track, in seconds; -1 if it isn't in there. It counts
+// from half its strength on, because encoding lets a trace of it be heard up to 0.04 s too early. Some players don't look at
+// the times in the file and play one packet after the other: 'inARow'.
 static double Begins(const std::wstring& path, int hertz, bool inARow = false) {
     const std::wstring filter = (inARow ? L"asetpts=N/SR/TB," : L"") + (L"bandpass=f=" + std::to_wstring(hertz)) +
-                                L":width_type=h:w=60,silencedetect=n=-35dB:d=0.1";
+                                L":width_type=h:w=60,silencedetect=n=0.05:d=0.1";
     auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:0", L"-af", filter,
                                     L"-f", L"null", L"-"}, nullptr);
     const size_t start = r.err.find("silence_start:"), end = r.err.find("silence_end:");
@@ -169,6 +171,47 @@ static int Pictures(const std::wstring& path) {
     auto r = ff::Run(ff::Ffprobe(), {L"-v", L"error", L"-select_streams", L"v:0", L"-count_packets", L"-show_entries",
                                      L"stream=nb_read_packets", L"-of", L"csv=p=0", path}, nullptr);
     return atoi(r.out.c_str());
+}
+
+static int CountFiles(const wchar_t* pattern) {
+    int n = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((kOut + L"\\" + pattern).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do n += !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY); while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+
+static int CountTempFiles() { return CountFiles(L".fastcut-*"); }
+
+// What a cancelled export has written so far is broken or unfinished, so nothing of it may stay. This one is cancelled as soon
+// as there is a file with its final name in the given step.
+static void CancelIn(const wchar_t* step, const MediaInfo& m, const KeyframeIndex& kfi, const EditSettings& s,
+                     const std::vector<Segment>& segs) {
+    printf("\n[cancelled in step \"%s\"]\n", U(step).c_str());
+    auto outputs = [] { return CountFiles(L"*") - CountTempFiles(); };
+    const int before = outputs();
+    std::atomic<bool> isInStep{false}, hasEnded{false};
+    Cancel ct;
+    std::thread user([&] {
+        while (!hasEnded && !(isInStep && outputs() > before)) Sleep(1);
+        ct.flag = true;
+    });
+    bool cancelled = false;
+    try {
+        Exporter(m, s, AllStreams(m), -1, 1, kfi, [&](double, const std::wstring& doing) {
+            if (doing.find(step) != std::wstring::npos) isInStep = true;
+        }).Run(segs, &ct);
+    } catch (const Cancelled&) {
+        cancelled = true;
+    } catch (const std::exception& e) {
+        PrintError("cancel", e);
+    }
+    hasEnded = true;
+    user.join();
+    Check("cancelled in time", cancelled, 1, 0);
+    Check("files that stay", outputs() - before, 0, 0);
 }
 
 // A clip like Monitor Recorder's: a mix, the microphone, the mix of the programs, and two programs. A Discord-ready
@@ -281,6 +324,23 @@ static void TracksInTime(const EditSettings& base) {
         Check("lower tone in a row at", Begins(outs[0], 300, true), 8, 0.05);
     }
 
+    // Nor does it get ahead when the tracks are added up after joining. The sound of these pieces ends a bit before their
+    // picture, 0.08 s in all. The lower tone is where it is in an export that keeps the tracks apart.
+    const std::vector<Segment> uneven = {Segment{0.4, 1.77}, Segment{2.1, 3.3}, Segment{5, 6}};
+    Clip both = MakeClip(L"both", {{L"", L"0.1*sin(1400*PI*t)+gt(t,5)*0.1*sin(600*PI*t)", 6}, {L"", L"0.1*sin(2600*PI*t)", 6}});
+    EditSettings apart = merged;
+    apart.mixAudio = false;
+    outs = ExportCase("uneven pieces, mixed", both.media, both.keyframes, merged, uneven);
+    const auto unmixed = ExportCase("uneven pieces, kept apart", both.media, both.keyframes, apart, uneven);
+    if (outs.size() == 1 && unmixed.size() == 1) Check("lower tone at", Begins(outs[0], 300), Begins(unmixed[0], 300), 0.02);
+    CancelIn(L"Mixing", both.media, both.keyframes, merged, many);
+
+    // The only track begins after the first piece.
+    Clip lone = MakeClip(L"lone", {{L"", first, 2, 4}});
+    outs = ExportCase("a single track that the first piece lacks", lone.media, lone.keyframes, merged, {Segment{0, 2}, Segment{4, 6}});
+    CheckSound(outs, -26, 4, 0.15);  // the tone for half of it
+    if (outs.size() == 1) Check("track at", Begins(outs[0], 300), 2, 0.15);
+
     // A microphone in mono is as loud in the mix as it was on its own.
     Clip mono = MakeClip(L"mono", {{L"", first, 4, 0, 2}, {L"", second, 4}});
     CheckSound(ExportCase("stereo and mono, into mp3", mono.media, mono.keyframes, mp3, {Segment{0, 4}}), -20, 4);
@@ -335,16 +395,6 @@ static void MergedPieces(const EditSettings& base) {
     s.format = L"flac";
     outs = ExportCase("one track merged into flac", clip.media, clip.keyframes, s, parts);
     CheckSound(outs, -23, 4);
-}
-
-static int CountTempFiles() {
-    int n = 0;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((kOut + L"\\.fastcut-*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    do n++; while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return n;
 }
 
 static void CleanOutDir() {
@@ -541,6 +591,11 @@ static void BigRecording(const EditSettings& base) {
         ExportCase("big keyframe 1200-1210", big, bk, s, one);
         s.cutMode = L"smart";
         ExportCase("big smart 1200.5-1210", big, bk, s, {Segment{1200.5, 1210}});
+        CancelIn(L"", big, bk, base, {Segment{1200, 1500}});
+        s = base;
+        s.merge = true;
+        CancelIn(L"Merging", big, bk, s, {Segment{1200, 1220}, Segment{1300, 1320}, Segment{1400, 1420}});
+        s = base;
         s.format = L"gif";  // real gameplay, 1440p60: 480 px / 15 fps comes out well over 10 MB, so it shrinks
         s.discordReady = true;
         s.discordSizeMB = 10;

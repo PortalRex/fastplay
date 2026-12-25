@@ -550,6 +550,9 @@ struct Exporter::Impl {
 
     void RunFf(Args args, double dur, double baseFrac, double span, const std::wstring& msg, Cancel* ct) const {
         Report(progress, baseFrac, msg);
+        // ffmpeg creates the output before it fails or is cancelled. An empty or half-written file must not stay behind.
+        TempFiles half;
+        if (!args.empty() && args.back().find(L'\\') != std::wstring::npos) half.Add(args.back());
         auto once = [&] {
             return ff::Run(ff::Ffmpeg(), args, ct, [&](const std::string& l) {
                 double t;
@@ -564,13 +567,8 @@ struct Exporter::Impl {
             *(moov + 1) = L"+faststart";
             r = once();
         }
-        if (r.code != 0 && !args.empty()) {
-            // Don't leave an empty or half-written file behind (ffmpeg creates the output before it fails).
-            const std::wstring& out = args.back();
-            if (out.find(L'\\') != std::wstring::npos && GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES)
-                DeleteFileW(out.c_str());
-        }
         r.Check();
+        half.paths.clear();
     }
 
     void CutOne(const Segment& seg, const std::wstring& outPath, double bf, double span, const std::wstring& msg,
@@ -1149,7 +1147,7 @@ struct Exporter::Impl {
         // Joining takes the tracks of the first piece, and MP4 leaves out a track that has no sound in a piece (a Matroska
         // piece without any sound can't be read at all). So the tracks of each piece are added up first, without loss and
         // exactly as long as the piece, and encoded as a whole.
-        const bool mixed = MixAudio() && !complete;
+        const bool mixed = !complete && (MixAudio() || AudioKept() == 1);
         if (mixed) {
             std::vector<std::wstring> sounds;
             for (int i = 0; i < n; i++) {
@@ -1235,7 +1233,7 @@ struct Exporter::Impl {
             if (st.type != "audio") continue;
             const std::wstring name = L"[t" + I(i) + L"]";
             // amix adds the tracks up from their first samples on, so one that starts late needs silence in front of it.
-            graph += L"[0:a:" + I(i++) + L"]aresample=async=1:first_pts=0";
+            graph += L"[0:a:" + I(i++) + L"]aresample=async=1:min_hard_comp=0.005:first_pts=0";
             // ffmpeg would make a mono track 3 dB quieter for stereo. It is to be as loud as it was on its own.
             if (st.channels == 1 && inStereo) graph += L",pan=stereo|c0=c0|c1=c0";
             graph += name + L";";
@@ -1281,7 +1279,12 @@ struct Exporter::Impl {
         if (end > 0) Add(a, {L"-t", Num(end)});
         if (Mp4Like(ext)) Add(a, {L"-movflags", L"+faststart"});
         a.push_back(tmp);
-        RunFf(a, dur, baseFrac, span, L"Mixing " + I(n) + L" audio tracks", ct);
+        try {
+            RunFf(a, dur, baseFrac, span, L"Mixing " + I(n) + L" audio tracks", ct);
+        } catch (const Cancelled&) {
+            if (cut == path) TryDelete(path);  // whole, but not mixed yet
+            throw;
+        }
         const bool replace = cut == path;
         while (!MoveFileExW(tmp.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) {
             if (replace || GetLastError() != ERROR_ALREADY_EXISTS)
