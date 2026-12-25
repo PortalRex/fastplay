@@ -134,7 +134,7 @@ struct Clip {
 };
 
 // 6 s of picture, with a keyframe every second, and these sound tracks.
-static Clip MakeClip(const wchar_t* name, const std::vector<SoundTrack>& tracks) {
+static Clip MakeClip(const wchar_t* name, const std::vector<SoundTrack>& tracks, const wchar_t* encoder = L"libx264") {
     const std::wstring path = kOut + L"\\" + name + L".mp4";
     std::vector<std::wstring> args = {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
                                       L"testsrc2=s=320x240:r=30:d=6"};
@@ -145,7 +145,7 @@ static Clip MakeClip(const wchar_t* name, const std::vector<SoundTrack>& tracks)
     for (size_t i = 0; i <= tracks.size(); i++) args.insert(args.end(), {L"-map", std::to_wstring(i)});
     for (size_t i = 0; i < tracks.size(); i++)
         args.insert(args.end(), {L"-metadata:s:a:" + std::to_wstring(i), std::wstring(L"handler_name=") + tracks[i].name});
-    args.insert(args.end(), {L"-c:v", L"libx264", L"-g", L"30", L"-pix_fmt", L"yuv420p", L"-c:a", L"aac", path});
+    args.insert(args.end(), {L"-c:v", encoder, L"-g", L"30", L"-pix_fmt", L"yuv420p", L"-c:a", L"aac", path});
     ff::Run(ff::Ffmpeg(), args, nullptr).Check();
     return Clip(path);
 }
@@ -269,6 +269,17 @@ static void TracksInTime(const EditSettings& base) {
     outs = ExportCase("nine pieces, the first track only in the last one", early.media, early.keyframes, merged, many);
     CheckSound(outs, -22.7, 9.6);  // both tones for a ninth of it; cuts at keyframes are a little longer than asked for
     if (outs.size() == 1) Check("first track in a row at", Begins(outs[0], 300, true), Begins(outs[0], 300), 0.03);
+
+    // Nor when the pieces have to be encoded, like HEVC for Discord. The lower tone begins in the last one.
+    Clip hevc = MakeClip(L"hevc", {{L"", L"0.1*sin(1400*PI*t)+gt(t,5)*0.1*sin(600*PI*t)", 6}}, L"libx265");
+    many.assign(8, Segment{1.5, 2.5});
+    many.push_back(Segment{5, 6});
+    outs = ExportCase("nine encoded pieces", hevc.media, hevc.keyframes, merged, many);
+    CheckSound(outs, -22.7, 9, 0.05);
+    if (outs.size() == 1) {
+        Check("lower tone at", Begins(outs[0], 300), 8, 0.05);
+        Check("lower tone in a row at", Begins(outs[0], 300, true), 8, 0.05);
+    }
 
     // A microphone in mono is as loud in the mix as it was on its own.
     Clip mono = MakeClip(L"mono", {{L"", first, 4, 0, 2}, {L"", second, 4}});

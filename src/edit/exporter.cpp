@@ -652,7 +652,7 @@ struct Exporter::Impl {
         const std::wstring ext = util::Lower(Ext(outPath));
         const bool webm = ext == L".webm";
         if (hasAudio && speed != 1) Add(tail, {L"-filter:a", Atempo(speed)});
-        if (hasAudio) Add(tail, Mp4Like(ext) ? Args{L"-c:a", L"aac", L"-b:a", L"192k"} : AudioCodecFor(ext));
+        if (hasAudio) Add(tail, EncodesSoundLast(ext) ? Args{L"-c:a", L"alac"} : AudioCodecFor(ext));
         if (hasSubs) Add(tail, {L"-c:s", Mp4Like(ext) ? L"mov_text" : webm ? L"webvtt" : L"copy"});
         Add(tail, {L"-map_metadata", s.preserveMetadata ? L"0" : L"-1", L"-map_chapters", s.preserveChapters ? L"0" : L"-1"});
         Add(tail, FastStartFor(true, Ext(outPath), dur, kept));
@@ -1101,6 +1101,10 @@ struct Exporter::Impl {
         return util::Utf8(r);
     }
 
+    // Every encoded piece of sound begins with a moment of silence, so joined ones would fall behind the picture from piece
+    // to piece. When the pieces are encoded anyway, their sound stays lossless until they are joined.
+    bool EncodesSoundLast(const std::wstring& ext) const { return transcode && mergeSeconds > 0 && Mp4Like(ext); }
+
     void Merge(const std::vector<Segment>& segs, const std::wstring& outPath, Cancel* ct) {
         double total = 0;
         for (auto& g : segs) total += g.Duration();
@@ -1144,8 +1148,7 @@ struct Exporter::Impl {
         };
         // Joining takes the tracks of the first piece, and MP4 leaves out a track that has no sound in a piece (a Matroska
         // piece without any sound can't be read at all). So the tracks of each piece are added up first, without loss and
-        // exactly as long as the piece, and encoded as a whole. Every encoded piece would begin with a moment of silence,
-        // and the sound would fall behind the picture from piece to piece.
+        // exactly as long as the piece, and encoded as a whole.
         const bool mixed = MixAudio() && !complete;
         if (mixed) {
             std::vector<std::wstring> sounds;
@@ -1188,8 +1191,10 @@ struct Exporter::Impl {
         Add(a, maps);
         Add(a, {L"-c", L"copy"});
         if (!transcode) Add(a, HevcTag(ext));
-        if (mixed) Add(a, AudioCodecFor(ext));
+        if (mixed || EncodesSoundLast(ext)) Add(a, AudioCodecFor(ext));
         else if (util::Lower(ext) == L".flac") Add(a, {L"-c:a", L"flac"});  // copied, it would keep the first piece's length
+        if (!mixed && EncodesSoundLast(ext) && AudioKept())  // a piece's sound can be a few ms shorter than its picture
+            Add(a, {L"-af", L"aresample=async=1:min_hard_comp=0.005:first_pts=0"});
         if (mixed && Mp4Like(ext)) Add(a, {L"-movflags", L"+faststart"});  // like MixTracks: nothing writes this file again
         else Add(a, FastStartFor(s.fastStart, ext, total / speed + 1, KeptStreams()));
         a.push_back(outPath);
