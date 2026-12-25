@@ -523,8 +523,7 @@ void App::DrainEvents() {
                 if (const double due = AfterSwitch(); due >= 0 && p > due + 0.1) {
                     util::TimingLog("tracks switched: seeking again");
                     SeekTo(due, true);
-                    switchedAt_ = due;
-                    switchedTick_ = GetTickCount();
+                    NoteSwitch(due);
                 }
                 ReleaseSeekHold(p);
                 if (!SeekHeld()) bar_.pos = p;
@@ -558,6 +557,9 @@ void App::OnProperty(mpv_event_property* p) {
     auto dbl = [&](double def) { return p->format == MPV_FORMAT_DOUBLE && p->data ? *(double*)p->data : def; };
     auto flag = [&] { return p->format == MPV_FORMAT_FLAG && p->data && *(int*)p->data != 0; };
     auto i64 = [&] { return p->format == MPV_FORMAT_INT64 && p->data ? *(int64_t*)p->data : 0; };
+    if (!strcmp(p->name, "pause") || !strcmp(p->name, "speed")) {
+        if (const double due = AfterSwitch(); due >= 0) NoteSwitch(due);  // from here on it counts at the new pace
+    }
     if (!strcmp(p->name, "pause")) bar_.paused = flag();
     else if (!strcmp(p->name, "duration")) {
         // Fragmented MP4 opened via mfra: libmpv only learns the length as it reads; the header index knows it.

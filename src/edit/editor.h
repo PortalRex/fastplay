@@ -52,6 +52,7 @@ public:
     double Position() const { return Pos(); }
     void MarkersChanged();                           // App's marker list changed: redraw the timeline
     void TakeSavedSegments();                        // this window is used again
+    void DialogClosed();
 
     // TimelineThumbs
     std::shared_ptr<const Thumb> Get(double t, double tol) override;
@@ -160,6 +161,7 @@ private:
     void ShowStreamInfo();
     std::vector<Segment> LoadAutosave(const std::wstring& path);
     uint64_t AutosaveTime() const;
+    void KeepSegmentsOfOthers();
     void SaveAutosave();
     std::string savedProject_;  // the segments as this window last loaded or saved them
     uint64_t savedTime_ = 0;    // when the autosave was written then: another window may have written it since

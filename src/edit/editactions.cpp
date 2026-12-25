@@ -131,17 +131,6 @@ std::string ReadAll(const std::wstring& path) {
     return s;
 }
 
-// Writes a temporary file and swaps it in, so that a full disk never leaves an empty file where a good one was.
-bool WriteAll(const std::wstring& path, const std::string& data) {
-    const std::wstring tmp = path + L".tmp";
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    f.write(data.data(), (std::streamsize)data.size());
-    f.close();  // writes what is still buffered, so a full disk shows here
-    if (f && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
-    TryDelete(tmp);
-    return false;
-}
-
 // DiskInfo.cs: which physical disk a path is on and whether it spins.
 int PhysicalDisk(const std::wstring& path) {
     std::wstring full = util::FullPath(path);
@@ -727,11 +716,12 @@ void Editor::Redo() {
 }
 
 void Editor::SegmentsChanged(bool rebuildList) {
+    const size_t before = segs_.size();
+    SaveAutosave();
     if (tl_.selected >= (int)segs_.size()) tl_.selected = (int)segs_.size() - 1;
-    if (rebuildList) RebuildSegList();
+    if (rebuildList || segs_.size() != before) RebuildSegList();  // saving has added some that another window had saved
     else UpdateSegHeader();
     tl_.Invalidate();
-    SaveAutosave();
 }
 
 void Editor::RebuildSegList() {
@@ -1181,6 +1171,7 @@ void Editor::SetSpeed(double speed) {
 void Editor::FrameStep(bool forward) {
     if (!app_->mpv_ || !media_) return;
     holdPosUntil_ = 0;
+    app_->switchedAt_ = -1;
     mpvx::CmdAsync(app_->mpv_, {forward ? "frame-step" : "frame-back-step"});
 }
 
@@ -1318,20 +1309,22 @@ static std::wstring SavedSegments(const std::wstring& media) {
     return !autosave.empty() && written(autosave) > written(project) ? autosave : project;
 }
 
-// An autosave without segments is only there to keep older ones from coming back: FastCut's, or the project next to the clip.
+// When all segments are deleted, an autosave without any stays. It keeps older ones from coming back (FastCut's, or the
+// project next to the clip) and tells another window that they were deleted. A missing one only means that somebody has
+// tidied up the folder.
 static bool WriteAutosave(const std::wstring& media, const std::vector<Segment>& segs) {
     if (util::TestMode() && !util::HasTestData()) return true;
     const std::wstring p = segio::AutosavePath(media);
-    if (segs.empty() && !FileExists(segio::LegacyAutosavePath(media)) && !FileExists(ProjectNextTo(media))) {
-        TryDelete(p);
-        return !FileExists(p);  // another program may have it open: the next change or closing tries again
-    }
+    uint64_t size = 0, project = 0, before = 0, now = 0;
+    ResumeStore::Stat(ProjectNextTo(media), &size, &project);
+    ResumeStore::Stat(p, &size, &before);
     SHCreateDirectoryExW(nullptr, util::DirName(p).c_str(), nullptr);
-    if (!WriteAll(p, segio::WriteProject(media, segs))) return false;
-    // The newer file counts, and that is this one, also when the clock was set back since the project was saved.
-    uint64_t size = 0, project = 0, autosave = 0;
-    if (ResumeStore::Stat(ProjectNextTo(media), &size, &project) && ResumeStore::Stat(p, &size, &autosave) && autosave <= project) {
-        const FILETIME later = {(DWORD)(project + 1), (DWORD)((project + 1) >> 32)};
+    if (!util::WriteWhole(p, segio::WriteProject(media, segs))) return false;
+    // The newest file counts, and another window sees by the time that there is a new one. So it has to be newer than
+    // both, also when the clock was set back.
+    const uint64_t least = std::max(project, before) + 1;
+    if (ResumeStore::Stat(p, &size, &now) && now < least) {
+        const FILETIME later = {(DWORD)least, (DWORD)(least >> 32)};
         HANDLE h = CreateFileW(p.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                nullptr, OPEN_EXISTING, 0, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
@@ -1359,10 +1352,10 @@ uint64_t Editor::AutosaveTime() const {
 
 // Another window may have changed this file's segments since this one was last used: what is saved is shown here too.
 void Editor::TakeSavedSegments() {
-    if (!s_.autoSaveProject || !media_ || AutosaveTime() == savedTime_) return;  // nobody else has written it
-    if (segio::WriteProject(file_, segs_) != savedProject_) return;              // unsaved changes stay
+    const uint64_t time = AutosaveTime();
+    if (!s_.autoSaveProject || !media_ || !time || time == savedTime_) return;  // nobody else has written it
+    if (segio::WriteProject(file_, segs_) != savedProject_) return;             // unsaved changes stay
     try {
-        const uint64_t time = AutosaveTime();
         const std::wstring src = SavedSegments(file_);
         std::vector<Segment> segs;
         if (!src.empty()) segs = segio::ReadProject(ReadAll(src), media_->duration);
@@ -1377,17 +1370,47 @@ void Editor::TakeSavedSegments() {
     }
 }
 
+// A dialog was closed: another window may have been used while it was open. Not before the dialog's result is dealt with.
+void Editor::DialogClosed() {
+    Post([this] {
+        if (active_ && IsWindowEnabled(app_->hwnd_)) TakeSavedSegments();
+    });
+}
+
+// The segments were changed here and, unseen, in another window too, for example while a dialog was open here. What the
+// other one has added is kept: at the end, because somebody may be working with the numbers of the segments, and in the
+// steps to undo as well, because they are about the changes made here.
+void Editor::KeepSegmentsOfOthers() {
+    const uint64_t time = AutosaveTime();
+    if (!time || time == savedTime_) return;
+    const auto known = segio::ReadProject(savedProject_, media_->duration);
+    std::vector<Segment> saved, added;
+    try {
+        saved = segio::ReadProject(ReadAll(segio::AutosavePath(file_)), media_->duration);
+    } catch (...) {  // damaged: there is nothing in it to keep
+    }
+    auto isIn = [&](const std::vector<Segment>& list, const Segment& seg) {
+        const std::string text = segio::WriteProject(file_, {seg});
+        return std::any_of(list.begin(), list.end(), [&](const Segment& s) { return segio::WriteProject(file_, {s}) == text; });
+    };
+    for (const Segment& s : saved)
+        if (!isIn(known, s) && !isIn(segs_, s)) added.push_back(s);
+    added = Colorize(std::move(added));
+    segs_.insert(segs_.end(), added.begin(), added.end());
+    for (auto& step : undo_) step.insert(step.end(), added.begin(), added.end());
+}
+
 void Editor::SaveAutosave() {
     if (!s_.autoSaveProject || file_.empty() || !media_) return;
     try {
         // Only what was changed here: another window may have saved newer segments of this file in the meantime.
-        const std::string project = segio::WriteProject(file_, segs_);
-        if (project == savedProject_) return;
+        if (segio::WriteProject(file_, segs_) == savedProject_) return;
+        KeepSegmentsOfOthers();
         if (!WriteAutosave(file_, segs_)) {
-            if (created_) SetStatus(L"Could not save the segments of this clip (is the disk full?)");
+            if (created_) SetStatus(L"Could not save the segments of this clip: the disk is full or the file is in use");
             return;
         }
-        savedProject_ = project;
+        savedProject_ = segio::WriteProject(file_, segs_);
         savedTime_ = AutosaveTime();
     } catch (const EditError& e) {
         ff::AddLog(L"Autosave failed: " + e.msg);
@@ -1398,7 +1421,7 @@ void Editor::SaveAutosave() {
 void Editor::SaveProject() {
     if (file_.empty()) return;
     std::wstring p = ProjectNextTo(file_);
-    if (!WriteAll(p, segio::WriteProject(file_, segs_))) {
+    if (!util::WriteWhole(p, segio::WriteProject(file_, segs_))) {
         SetStatus(L"Could not save " + util::FileName(p));
         return;
     }

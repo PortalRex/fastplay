@@ -324,8 +324,9 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
   `FASTPLAY_EDIT_OUT` (else FastPlay's cache folder), confirmation dialogs are skipped and message boxes are logged.
 - `tools\media-test.ps1 -Files a.mov,b.mkv`: per file, first frame, libmpv's view against ffprobe (format, codecs,
   hwdec, length), a seek to the middle, Edit mode (probe + keyframes) and a 5 s keyframe-cut export into `-OutDir`.
-- `tools\segments-test.ps1`: a clip's segments survive two windows on it, changes after Ctrl+S and a file that can't be
-  written for a while, and stay deleted when all of them are deleted.
+- `tools\segments-test.ps1`: a clip's segments survive two windows on it (also while one of them has a dialog open), changes
+  after Ctrl+S, and a saved file that is in use or was deleted, and stay deleted when all of them are deleted. Its two parts
+  (`-Part windows` and `-Part files`) can run at the same time.
 - `tools\edit-tests\build-export.cmd` builds `test_export.exe`, which exports in every mode and measures the results. Its
   groups (`modes`, `tracks`, `times`, `speeds`, `tools`, `big`) can run at the same time, one name per call.
 - `tools\ui-mouse-test.ps1 -File <long video>`: 19 click/drag checks (seekbar click and drag, play button, volume

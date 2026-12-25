@@ -3,6 +3,7 @@
 #include <shlobj.h>  // DROPFILES, CFSTR_PREFERREDDROPEFFECT (no shell32 calls)
 #include <cstdio>
 #include <cwctype>
+#include <fstream>
 
 namespace util {
 
@@ -236,6 +237,22 @@ bool CopyFilesToClipboard(HWND owner, const std::vector<std::wstring>& files) {
     }
     if (drop) GlobalFree(drop);
     if (effect) GlobalFree(effect);
+    return ok;
+}
+
+bool WriteWhole(const std::wstring& path, const std::string& data) {
+    auto write = [&](const std::wstring& file) {
+        std::ofstream f(file, std::ios::binary | std::ios::trunc);
+        f.write(data.data(), (std::streamsize)data.size());
+        f.close();  // writes what is still buffered, so a full disk shows here
+        return (bool)f;
+    };
+    const std::wstring tmp = path + L".tmp";
+    bool ok = write(tmp);
+    if (ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    // A program that is reading the old file (a backup, a virus scanner) can refuse the swap but allow writing.
+    ok = ok && write(path);
+    DeleteFileW(tmp.c_str());
     return ok;
 }
 

@@ -762,6 +762,9 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
         if (w) ReloadSettingsIfChanged();
         if (w && EditActive() && IsWindowEnabled(hwnd_)) editor_->TakeSavedSegments();  // no dialog is using them
         break;
+    case WM_ENABLE:
+        if (w && EditActive()) editor_->DialogClosed();
+        break;
     case WM_CLOSE:
         if (editor_ && !editor_->ConfirmQuit()) return 0;
         // Only one window stays warm in the tray; with another FastPlay window still around, this one quits.
@@ -1022,7 +1025,11 @@ void App::ApplyAudioMix() {
     util::TimingLog(("audio: " + (plan.empty() ? "first track" : plan)).c_str());
     // mpv would go on at the next keyframe, 4 s later in some recordings.
     if (pos >= 0) SeekTo(pos, true);
-    switchedAt_ = pos;  // it still does that sometimes: checked whenever playback restarts
+    NoteSwitch(pos);  // it still does that sometimes: checked whenever playback restarts
+}
+
+void App::NoteSwitch(double pos) {
+    switchedAt_ = pos;
     switchedTick_ = GetTickCount();
 }
 
@@ -1117,8 +1124,11 @@ void App::DoAction(Act a) {
         mpvx::CmdAsync(mpv_, {"seek", "0", "absolute+exact"});
         mpvx::ShowText(mpv_, L"Stopped");
         break;
-    case Act::FrameStep: mpvx::CmdAsync(mpv_, {"frame-step"}); break;
-    case Act::FrameBack: mpvx::CmdAsync(mpv_, {"frame-back-step"}); break;
+    case Act::FrameStep:
+    case Act::FrameBack:
+        switchedAt_ = -1;
+        mpvx::CmdAsync(mpv_, {a == Act::FrameStep ? "frame-step" : "frame-back-step"});
+        break;
     case Act::SeekFwdSmall: SeekBy(s_.seekSmall); break;
     case Act::SeekBackSmall: SeekBy(-s_.seekSmall); break;
     case Act::SeekFwdMed: SeekBy(s_.seekMedium); break;
@@ -1406,6 +1416,7 @@ void App::OnMenuCommand(UINT id) {
         if (i < rec.size()) Open(rec[i]);
     } else if (id >= kCmdChapter && id < kCmdTrayOpen) {
         std::string v = std::to_string(id - kCmdChapter);
+        switchedAt_ = -1;
         mpvx::SetStr(mpv_, "chapter", v.c_str());
     } else if (id >= kCmdSpeed && id < kCmdSpeed + 20) {
         static const double speeds[] = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0};

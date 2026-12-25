@@ -106,9 +106,11 @@ static double Loudness(const std::wstring& path) {
     return at == std::string::npos ? 0 : atof(r.err.c_str() + at + 12);
 }
 
-// When a tone is heard for the first time in a file's first audio track, in seconds; -1 if it isn't in there.
-static double Begins(const std::wstring& path, int hertz) {
-    const std::wstring filter = L"bandpass=f=" + std::to_wstring(hertz) + L":width_type=h:w=60,silencedetect=n=-35dB:d=0.1";
+// When a tone is heard for the first time in a file's first audio track, in seconds; -1 if it isn't in there. Some players
+// don't look at the times in the file and play one packet after the other: 'inARow'.
+static double Begins(const std::wstring& path, int hertz, bool inARow = false) {
+    const std::wstring filter = (inARow ? L"asetpts=N/SR/TB," : L"") + (L"bandpass=f=" + std::to_wstring(hertz)) +
+                                L":width_type=h:w=60,silencedetect=n=-35dB:d=0.1";
     auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:0", L"-af", filter,
                                     L"-f", L"null", L"-"}, nullptr);
     const size_t start = r.err.find("silence_start:"), end = r.err.find("silence_end:");
@@ -259,6 +261,14 @@ static void TracksInTime(const EditSettings& base) {
     outs = ExportCase("a track that the first piece lacks", early.media, early.keyframes, merged, {Segment{3, 5}, Segment{0, 2}});
     CheckSound(outs, -21.2, 4, 0.15);  // both tones for half of it
     if (outs.size() == 1) Check("first track at", Begins(outs[0], 300), 2, 0.15);
+
+    // However many pieces there are, the sound doesn't fall behind the picture.
+    std::vector<Segment> many;
+    for (int i = 0; i < 4; i++) many.insert(many.end(), {Segment{3, 4}, Segment{4, 5}});
+    many.push_back(Segment{0, 1});
+    outs = ExportCase("nine pieces, the first track only in the last one", early.media, early.keyframes, merged, many);
+    CheckSound(outs, -22.7, 9.6);  // both tones for a ninth of it; cuts at keyframes are a little longer than asked for
+    if (outs.size() == 1) Check("first track in a row at", Begins(outs[0], 300, true), Begins(outs[0], 300), 0.03);
 
     // A microphone in mono is as loud in the mix as it was on its own.
     Clip mono = MakeClip(L"mono", {{L"", first, 4, 0, 2}, {L"", second, 4}});

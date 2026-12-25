@@ -46,6 +46,9 @@ inline void FocusIfActive(HWND h) {
 const std::wstring& InstanceSuffix();
 std::wstring MainClassName();
 
+// Writes a temporary file and swaps it in, so that a crash or a full disk never leaves half a file where a good one was.
+bool WriteWhole(const std::wstring& path, const std::string& data);
+
 // True when the file's volume sits on a drive with a seek penalty (spinning disk).
 bool IsOnSpinningDisk(const std::wstring& path);
 
