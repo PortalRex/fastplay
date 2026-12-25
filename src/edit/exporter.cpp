@@ -360,7 +360,7 @@ struct Exporter::Impl {
          ProgressFn p)
         : m(m_), s(s_), streams(std::move(st)), rotation(rot), speed(sp), kfi(k), progress(std::move(p)),
           keyframes(kfi.pts) {
-        if (AddsSoundUp()) streams = m.EachSoundOnce(streams);
+        if (AddsSoundUp() || HoldsOneTrack()) streams = m.EachSoundOnce(streams);
         if (keyframes.size() > 1) {
             maxGop = 0;
             for (size_t i = 1; i < keyframes.size(); i++) maxGop = std::max(maxGop, keyframes[i] - keyframes[i - 1]);
@@ -966,13 +966,13 @@ struct Exporter::Impl {
         return last > first ? last - first : 0;
     }
 
-    // The cut mode that really runs: smart cut falls back to a keyframe cut for a speed change or a codec it can't
-    // encode (see SmartCut).
+    // The cut mode that really runs: smart cut falls back to a keyframe cut for a speed change, a codec it can't encode,
+    // or a file without a picture (see SmartCut).
     std::wstring CutModeUsed() const {
         if (s.cutMode != L"smart") return s.cutMode;
         const StreamInfo* v = m.Video();
-        bool smart = v && (v->codec == "h264" || v->codec == "hevc") && Kept(v->index) && speed == 1 &&
-                     !SoundNeedsEncode();
+        bool smart = v && (v->codec == "h264" || v->codec == "hevc") && Kept(v->index) && !SoundOnly(OutExt()) &&
+                     speed == 1 && !SoundNeedsEncode();
         return smart ? s.cutMode : L"keyframe";
     }
 
@@ -984,7 +984,7 @@ struct Exporter::Impl {
         const wchar_t* enc = !v ? nullptr : v->codec == "h264" ? L"libx264" : v->codec == "hevc" ? L"libx265" : nullptr;
         int ki = FirstKeyframeAtOrAfter(seg.start);
         double kf = ki >= 0 ? keyframes[ki] : 1e300;
-        if (!v || !enc || !Kept(v->index) || speed != 1 || SoundNeedsEncode() || std::abs(kf - seg.start) < 0.002) {
+        if (CutModeUsed() != L"smart" || std::abs(kf - seg.start) < 0.002) {
             if (!enc && v) ff::AddLog(L"Smart cut does not support " + W(v->codec) + L"; using a keyframe cut.");
             Cut(seg, outPath, L"keyframe", bf, span, msg, ct);
             return;
@@ -1096,12 +1096,11 @@ struct Exporter::Impl {
         return util::Utf8(r);
     }
 
-    std::wstring Merge(const std::vector<Segment>& segs, Cancel* ct) {
+    void Merge(const std::vector<Segment>& segs, const std::wstring& outPath, Cancel* ct) {
         double total = 0;
         for (auto& g : segs) total += g.Duration();
         mergeSeconds = total / speed;
-        std::wstring outPath = OutName(s.mergeTemplate, nullptr, 0, 1);
-        std::wstring tmp = TempBase(OutDir()), ext = OutExt();
+        std::wstring tmp = TempBase(OutDir()), ext = Ext(outPath);
         TempFiles guard;
         std::vector<std::wstring> temps;
         const std::wstring list = guard.Add(tmp + L"-list.txt"), meta = guard.Add(tmp + L"-chapters.txt");
@@ -1152,7 +1151,6 @@ struct Exporter::Impl {
         Add(a, FastStartFor(s.fastStart, ext, total / speed + 1, KeptStreams()));
         a.push_back(outPath);
         RunFf(a, total / speed, 0.9, 0.1, L"Merging", ct);
-        return outPath;
     }
 
     // "Mix all audio tracks" for Discord-ready exports: Discord (and most players) only play the first audio track, so
@@ -1162,22 +1160,31 @@ struct Exporter::Impl {
         auto k = KeptStreams();
         return (int)std::count_if(k.begin(), k.end(), [](auto& st) { return st.type == "audio"; });
     }
-    bool MixAudio() const { return AddsSoundUp() && AudioKept() >= 2; }
+    // These files hold a single sound track, so several are cut into a Matroska file first and added up from there.
+    bool HoldsOneTrack() const { return OneOf(util::Lower(OutExt()), {L".mp3", L".wav", L".flac"}); }
+    bool CutsForMix() const { return HoldsOneTrack() && AudioKept() >= 2; }
+    bool MixAudio() const { return (AddsSoundUp() || HoldsOneTrack()) && AudioKept() >= 2; }
 
-    // Rewrites an output with its audio tracks summed into one (video and subtitles copied).
-    void MixTracks(const std::wstring& path, double dur, double baseFrac, double span, Cancel* ct) const {
-        int n = AudioKept();
+    // Writes 'cut' to 'path' with its audio tracks summed into one (video and subtitles copied). Both can be the same file.
+    void MixTracks(const std::wstring& cut, const std::wstring& path, double dur, double baseFrac, double span, Cancel* ct) const {
+        // What is in the cut counts, not what was asked for: a keyframe cut is longer than its segment, and a track that
+        // ends before the segment starts isn't in it.
+        const MediaInfo in = Probe(cut, ct);
+        const int n = (int)std::count_if(in.streams.begin(), in.streams.end(), [](auto& st) { return st.type == "audio"; });
+        if (n < 2 && cut == path) return;
+        if (n < 1) throw EditError(L"There is no sound in this part");
         std::wstring ext = util::Lower(Ext(path)), graph;
         for (int i = 0; i < n; i++) graph += L"[0:a:" + I(i) + L"]";
-        // normalize=0: plain sum, so neither track gets quieter than it was on its own. duration=first: as long as the
-        // first track ("longest" padded the clip with ~0.4 s of silence).
-        graph += L"amix=inputs=" + I(n) + L":duration=first:normalize=0[a]";
+        // normalize=0: plain sum, so neither track gets quieter than it was on its own. duration=longest: the first track
+        // may end before the others. It pads the clip with ~0.4 s of silence, which -t cuts off again.
+        graph += L"amix=inputs=" + I(n) + L":duration=longest:normalize=0[a]";
         Args codec = AudioCodecFor(ext);
         std::wstring tmp = TempBase(util::DirName(path)) + ext;
         Args a = Head();
-        Add(a, {L"-i", path, L"-filter_complex", graph, L"-map", L"0:v?", L"-map", L"[a]", L"-map", L"0:s?", L"-c", L"copy"});
+        Add(a, {L"-i", cut, L"-filter_complex", graph, L"-map", L"0:v?", L"-map", L"[a]", L"-map", L"0:s?", L"-c", L"copy"});
         Add(a, codec);
         Add(a, {L"-map_metadata", L"0", L"-map_chapters", L"0"});
+        if (in.MediaDuration() > 0) Add(a, {L"-t", Num(in.MediaDuration())});
         if (Mp4Like(ext)) Add(a, {L"-movflags", L"+faststart"});
         a.push_back(tmp);
         RunFf(a, dur, baseFrac, span, L"Mixing " + I(n) + L" audio tracks", ct);
@@ -1215,14 +1222,17 @@ struct Exporter::Impl {
         transcode = NeedsReencode(m, s, streams, (merged ? sum : longest) / speed);
         long long limit = LimitBytes(s);
         if (merged) {
-            std::wstring outPath = Merge(segs, ct);
+            const std::wstring outPath = OutName(s.mergeTemplate, nullptr, 0, 1);
+            TempFiles temps;
+            const std::wstring cut = CutsForMix() ? temps.Add(TempBase(OutDir()) + L".mka") : outPath;
+            Merge(segs, cut, ct);
             // A single-pass encode can overshoot a little; redo it smaller when it does.
             for (int attempt = 0; transcode && limit > 0 && FileSize(outPath) > limit && attempt < 2; attempt++) {
                 rateFactor *= limit * 0.94 / FileSize(outPath);
                 TryDelete(outPath);
-                outPath = Merge(segs, ct);
+                Merge(segs, outPath, ct);
             }
-            if (MixAudio()) MixTracks(outPath, sum / speed, 0.97, 0.03, ct);
+            if (MixAudio()) MixTracks(cut, outPath, sum / speed, 0.97, 0.03, ct);
             return {outPath};
         }
         std::vector<std::wstring> outputs;
@@ -1231,12 +1241,14 @@ struct Exporter::Impl {
             std::wstring path = OutName(s.nameTemplate, &segs[i], i + 1, n);
             std::wstring msg = L"Segment " + I(i + 1) + L"/" + I(n);
             rateFactor = 1;
-            CutOne(segs[i], path, (double)i / n, 1.0 / n, msg, ct);
+            TempFiles temps;
+            const std::wstring cut = CutsForMix() ? temps.Add(TempBase(OutDir()) + L".mka") : path;
+            CutOne(segs[i], cut, (double)i / n, 1.0 / n, msg, ct);
             for (int attempt = 0; transcode && limit > 0 && FileSize(path) > limit && attempt < 2; attempt++) {
                 rateFactor *= limit * 0.94 / FileSize(path);
                 CutOne(segs[i], path, (double)i / n, 1.0 / n, msg + L" (fitting the size limit)", ct);
             }
-            if (MixAudio()) MixTracks(path, segs[i].Duration() / speed, (i + 0.97) / n, 0.03 / n, ct);
+            if (MixAudio()) MixTracks(cut, path, segs[i].Duration() / speed, (i + 0.97) / n, 0.03 / n, ct);
             outputs.push_back(path);
         }
         return outputs;

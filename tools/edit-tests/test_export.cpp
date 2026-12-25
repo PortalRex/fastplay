@@ -6,6 +6,7 @@
 #include "../../src/edit/exporter.h"
 #include "../../src/edit/ffrun.h"
 #include "../../src/edit/media.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 
@@ -58,8 +59,8 @@ static std::vector<int> AllStreams(const MediaInfo& m) {
     return r;
 }
 
-static void ExportCase(const char* name, const MediaInfo& m, const KeyframeIndex& kfi, EditSettings s,
-                       const std::vector<Segment>& segs, double speed = 1) {
+static std::vector<std::wstring> ExportCase(const char* name, const MediaInfo& m, const KeyframeIndex& kfi, EditSettings s,
+                                            const std::vector<Segment>& segs, double speed = 1) {
     printf("\n[%s] mode=%s merge=%d discord=%d limit=%dMB speed=%g\n", name, U(s.cutMode).c_str(), s.merge,
            s.discordReady, s.discordSizeMB, speed);
     int progressCalls = 0;
@@ -88,9 +89,11 @@ static void ExportCase(const char* name, const MediaInfo& m, const KeyframeIndex
         }
         if (issues.empty()) printf("  verify: OK\n");
         for (auto& is : issues) printf("  verify issue: %s\n", U(is).c_str());
+        return outs;
     } catch (const std::exception& e) {
         PrintError(name, e);
     }
+    return {};
 }
 
 // How loud a file's first audio track is on average, in dB.
@@ -101,37 +104,114 @@ static double Loudness(const std::wstring& path) {
     return at == std::string::npos ? 0 : atof(r.err.c_str() + at + 12);
 }
 
+struct SoundTrack {
+    const wchar_t* name;
+    const wchar_t* sound;
+    int seconds;
+};
+
+struct Clip {
+    MediaInfo media;
+    KeyframeIndex keyframes;
+    explicit Clip(const std::wstring& path) : media(Probe(path, nullptr)), keyframes(Keyframes(media, media.Video()->index, nullptr)) {}
+};
+
+// 6 s of picture, with a keyframe every second, and these sound tracks.
+static Clip MakeClip(const wchar_t* name, const std::vector<SoundTrack>& tracks) {
+    const std::wstring path = std::wstring(kOut) + L"\\" + name + L".mp4";
+    std::vector<std::wstring> args = {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
+                                      L"testsrc2=s=320x240:r=30:d=6"};
+    for (auto& t : tracks)
+        args.insert(args.end(), {L"-f", L"lavfi", L"-i", std::wstring(L"aevalsrc='") + t.sound + L"':s=48000:d=" + std::to_wstring(t.seconds)});
+    for (size_t i = 0; i <= tracks.size(); i++) args.insert(args.end(), {L"-map", std::to_wstring(i)});
+    for (size_t i = 0; i < tracks.size(); i++)
+        args.insert(args.end(), {L"-metadata:s:a:" + std::to_wstring(i), std::wstring(L"handler_name=") + tracks[i].name});
+    args.insert(args.end(), {L"-c:v", L"libx264", L"-g", L"30", L"-pix_fmt", L"yuv420p", L"-c:a", L"aac", path});
+    ff::Run(ff::Ffmpeg(), args, nullptr).Check();
+    return Clip(path);
+}
+
+static void Check(const char* what, double found, double expected, double tolerance) {
+    const bool ok = std::abs(found - expected) <= tolerance;
+    if (!ok) failures++;
+    printf("  %s: %s %.2f (expected %.2f)\n", ok ? "OK" : "FAILED", what, found, expected);
+}
+
+// An export of one file that has to hold a single sound track, this loud and this long.
+static void CheckSound(const std::vector<std::wstring>& outs, double loudness, double seconds) {
+    if (outs.size() != 1) return Check("files", (double)outs.size(), 1, 0);
+    const MediaInfo o = Probe(outs[0], nullptr);
+    Check("sound tracks", (double)std::count_if(o.streams.begin(), o.streams.end(), [](auto& s) { return s.type == "audio"; }), 1, 0);
+    Check("dB", Loudness(outs[0]), loudness, 0.4);
+    Check("seconds of sound", o.Audio() ? o.Audio()->duration : 0, seconds, 0.1);
+}
+
+static int Pictures(const std::wstring& path) {
+    auto r = ff::Run(ff::Ffprobe(), {L"-v", L"error", L"-select_streams", L"v:0", L"-count_packets", L"-show_entries",
+                                     L"stream=nb_read_packets", L"-of", L"csv=p=0", path}, nullptr);
+    return atoi(r.out.c_str());
+}
+
 // A clip like Monitor Recorder's: a mix, the microphone, the mix of the programs, and two programs. A Discord-ready
 // export must not add the mixes to what they hold: three tones of 0.1 are -18.2 dB together, all five tracks -9.6 dB.
 static void RecorderClip(const EditSettings& base) {
-    std::wstring clip = std::wstring(kOut) + L"\\tracks.mp4";
-    std::vector<std::wstring> args = {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
-                                      L"testsrc2=s=320x240:r=30:d=6"};
-    const std::pair<const wchar_t*, const wchar_t*> tracks[] = {
-        {L"Everything", L"0.1*sin(600*PI*t)+0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)"}, {L"Microphone", L"0.1*sin(600*PI*t)"},
-        {L"All programs", L"0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)"}, {L"Discord", L"0.1*sin(1400*PI*t)"},
-        {L"portal2", L"0.1*sin(3000*PI*t)"}};
-    for (auto& t : tracks) args.insert(args.end(), {L"-f", L"lavfi", L"-i", std::wstring(L"aevalsrc='") + t.second + L"':s=48000:d=6"});
-    for (int i = 0; i < 6; i++) args.insert(args.end(), {L"-map", std::to_wstring(i)});
-    for (int i = 0; i < 5; i++)
-        args.insert(args.end(), {L"-metadata:s:a:" + std::to_wstring(i), std::wstring(L"handler_name=") + tracks[i].first});
-    args.insert(args.end(), {L"-c:v", L"libx264", L"-pix_fmt", L"yuv420p", L"-c:a", L"aac", clip});
-    ff::Run(ff::Ffmpeg(), args, nullptr).Check();
-    MediaInfo m = Probe(clip, nullptr);
-    KeyframeIndex kfi = Keyframes(m, m.Video()->index, nullptr);
-    EditSettings s = base;
-    s.discordReady = s.mixAudio = true;
-    for (int muted : {0, 4}) {
-        if (muted) m.Keep(muted, false);
-        s.nameTemplate = muted ? L"{name}-without-discord" : L"{name}-all";
-        ExportCase(muted ? "recorder clip without one program" : "recorder clip", m, kfi, s, {Segment{0, 6}});
-        std::wstring out = std::wstring(kOut) + (muted ? L"\\tracks-without-discord.mp4" : L"\\tracks-all.mp4");
-        double loudness = Loudness(out), expected = muted ? -20.0 : -18.2;
-        size_t sounds = Probe(out, nullptr).streams.size() - 1;
-        bool ok = std::abs(loudness - expected) < 0.4 && sounds == 1;
-        if (!ok) failures++;
-        printf("  %s: %zu audio track, %.1f dB (expected 1 and %.1f dB)\n", ok ? "OK" : "FAILED", sounds, loudness, expected);
+    Clip clip = MakeClip(L"tracks", {{L"Everything", L"0.1*sin(600*PI*t)+0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)", 6},
+                                     {L"Microphone", L"0.1*sin(600*PI*t)", 6},
+                                     {L"All programs", L"0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)", 6},
+                                     {L"Discord", L"0.1*sin(1400*PI*t)", 6},
+                                     {L"portal2", L"0.1*sin(3000*PI*t)", 6}});
+    EditSettings s = base, discord = base;
+    discord.discordReady = discord.mixAudio = true;
+    CheckSound(ExportCase("recorder clip", clip.media, clip.keyframes, discord, {Segment{0, 6}}), -18.2, 6);
+
+    s.format = L"mkv";  // a lossless copy keeps the tracks, and their names under another key
+    auto copy = ExportCase("recorder clip as mkv", clip.media, clip.keyframes, s, {Segment{0, 6}});
+    if (copy.size() == 1) {
+        Clip mkv(copy[0]);
+        CheckSound(ExportCase("recorder clip from mkv", mkv.media, mkv.keyframes, discord, {Segment{0, 6}}), -18.2, 6);
     }
+
+    clip.media.Keep(4, false);
+    CheckSound(ExportCase("recorder clip without one program", clip.media, clip.keyframes, discord, {Segment{0, 6}}), -20, 6);
+}
+
+// Two recorded tracks that end up in one: in files that hold a single track (whatever Discord-ready says), and when the
+// first track ends before the other. Two tones of 0.1 are -20 dB, one is -23 dB.
+static void TwoTracks(const EditSettings& base) {
+    Clip clip = MakeClip(L"two", {{L"", L"0.1*sin(600*PI*t)", 6}, {L"", L"0.1*sin(1400*PI*t)", 6}});
+    for (const wchar_t* format : {L"mp3", L"wav", L"flac"}) {
+        for (bool merge : {false, true}) {
+            EditSettings s = base;
+            s.format = format;
+            s.merge = s.discordReady = s.mixAudio = merge;
+            const std::string name = "two tracks into " + U(format) + (merge ? " merged" : "");
+            std::vector<Segment> segs = {Segment{0.5, 2.5}};
+            if (merge) segs.push_back(Segment{3, 5});
+            CheckSound(ExportCase(name.c_str(), clip.media, clip.keyframes, s, segs), -20, merge ? 4 : 2);
+        }
+    }
+    EditSettings smart = base;
+    smart.format = L"m4a";
+    smart.cutMode = L"smart";
+    auto outs = ExportCase("smart cut without the picture", clip.media, clip.keyframes, smart, {Segment{0.5, 2.5}});
+    if (outs.size() == 1) Check("pictures", Pictures(outs[0]), 0, 0);
+
+    // Mixing writes the cut anew, and has to keep all of its pictures: those of the same cut without mixing.
+    auto discordCase = [&](const char* name, const Clip& from, const Segment& seg, double loudness, double seconds) {
+        EditSettings s = base;
+        auto plain = ExportCase("... without mixing", from.media, from.keyframes, s, {seg});
+        s.discordReady = s.mixAudio = true;
+        auto mixed = ExportCase(name, from.media, from.keyframes, s, {seg});
+        CheckSound(mixed, loudness, seconds);
+        if (plain.size() == 1 && mixed.size() == 1) Check("pictures", Pictures(mixed[0]), Pictures(plain[0]), 0);
+    };
+    Clip early = MakeClip(L"early", {{L"", L"0.1*sin(600*PI*t)", 2}, {L"", L"0.1*sin(1400*PI*t)", 6}});
+    discordCase("two tracks from a keyframe", clip, Segment{2.5, 4.5}, -20, 2.5);       // the keyframe is at 2 s
+    discordCase("first track ends early", early, Segment{0, 6}, -21.8, 6);              // both tones for a third of it
+    discordCase("behind the end of the first track", early, Segment{3.5, 5.5}, -23, 2.5);
+    EditSettings mp3 = base;
+    mp3.format = L"mp3";
+    CheckSound(ExportCase("the same into mp3", early.media, early.keyframes, mp3, {Segment{3.5, 5.5}}), -23, 2);
 }
 
 static int CountTempFiles() {
@@ -218,8 +298,9 @@ int main() {
     }
     try {
         RecorderClip(base);
+        TwoTracks(base);
     } catch (const std::exception& e) {
-        PrintError("recorder clip", e);
+        PrintError("several sound tracks", e);
     }
     printf("\ntemp files left after exports: %d\n", CountTempFiles());
 
