@@ -1277,8 +1277,7 @@ void Editor::ToggleSidebar() {
 void Editor::SetAllTracks(bool on) {
     if (!media_) return;
     for (auto& s : media_->streams) s.keep = on;
-    RebuildTrackList();
-    UpdateSegHeader();
+    TracksChanged();
 }
 
 void Editor::ShowStreamInfo() {

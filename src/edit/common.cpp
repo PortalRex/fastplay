@@ -86,8 +86,7 @@ std::wstring StreamInfo::Details() const {
         r = std::to_wstring(sampleRate) + L"Hz " + std::to_wstring(channels) + L"ch";
         if (bitRate > 0) r += L" " + std::to_wstring(bitRate / 1000) + L"kb/s";
     }
-    if (!title.empty()) r += L" \"" + title + L"\"";
-    return r;
+    return title.empty() ? r : L"\"" + title + L"\" " + r;
 }
 
 const StreamInfo* MediaInfo::Video() const {
@@ -107,6 +106,53 @@ double MediaInfo::MediaDuration() const {
     for (const auto& s : streams)
         if ((s.type == "video" || s.type == "audio") && !s.isCoverArt) d = std::max(d, s.duration);
     return d > 0 ? d : duration;
+}
+
+// ---------------------------------------------------------------- audio tracks that hold other ones
+
+bool HoldsTrack(const std::wstring& mix, const std::wstring& track) {
+    if (mix == track) return false;
+    return mix == L"Everything" || (mix == L"All programs" && track != L"Everything" && track != L"Microphone");
+}
+
+static bool HoldsTrack(const StreamInfo& mix, const StreamInfo& track) {
+    return mix.type == "audio" && track.type == "audio" && HoldsTrack(mix.title, track.title);
+}
+
+std::wstring TrackTitle(const std::wstring& title, const std::wstring& handler) {
+    if (!title.empty()) return title;
+    std::wstring lower = util::Lower(handler);
+    for (const wchar_t* nothing : {L"handle", L"core media", L"iso media", L"muxer"})
+        if (lower.find(nothing) != std::wstring::npos) return L"";
+    return handler;
+}
+
+void MediaInfo::Keep(size_t stream, bool keep) {
+    StreamInfo& changed = streams[stream];
+    changed.keep = keep;
+    auto isMix = [&](const StreamInfo& s) {
+        return std::any_of(streams.begin(), streams.end(), [&](const StreamInfo& t) { return HoldsTrack(s, t); });
+    };
+    if (isMix(changed)) {
+        if (!keep) return;  // what it holds is still there track by track
+        for (auto& s : streams)
+            if (HoldsTrack(changed, s)) s.keep = true;
+    }
+    // A mix is only right as long as everything in it is kept: without one program it goes too, and comes back with it.
+    for (auto& mix : streams)
+        if (HoldsTrack(mix, changed))
+            mix.keep = std::all_of(streams.begin(), streams.end(),
+                                   [&](const StreamInfo& s) { return s.keep || !HoldsTrack(mix, s) || isMix(s); });
+}
+
+std::vector<int> MediaInfo::EachSoundOnce(const std::vector<int>& indexes) const {
+    auto isListed = [&](const StreamInfo& s) { return std::count(indexes.begin(), indexes.end(), s.index) > 0; };
+    std::vector<int> r;
+    for (const auto& s : streams)
+        if (isListed(s) && std::none_of(streams.begin(), streams.end(),
+                                        [&](const StreamInfo& mix) { return isListed(mix) && HoldsTrack(mix, s); }))
+            r.push_back(s.index);
+    return r;
 }
 
 // ---------------------------------------------------------------- EditSettings ([edit] in fastplay.ini)

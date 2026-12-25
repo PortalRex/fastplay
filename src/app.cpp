@@ -33,6 +33,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
     bool startInTray = false;
     for (const auto& a : args) {
         if (a == L"--tray") startInTray = true;
+        else if (a == L"--edit") startInEdit_ = true;
         else if (a == L"--bench-exit") benchExit_ = true;
         else if (a.rfind(L"--start=", 0) == 0) startOverride_ = _wtof(a.c_str() + 8);
         else if (!a.empty() && a[0] != L'-') files.push_back(a.find(L"://") != std::wstring::npos ? a : util::FullPath(a));
@@ -77,6 +78,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
     // with window creation measured slower for the window (loader-lock contention) and no faster for the first frame.
     CreateWindows(startInTray);
     util::TimingLog("window shown");
+    if (startInEdit_) ToggleEditMode();
     initThread_ = std::thread(&App::InitThread, this);
     SetEvent(hwndReady_);
     RefreshFileTypes();
@@ -118,7 +120,8 @@ bool App::HandOffToRunningInstance(const std::wstring& file) {
         DWORD pid = 0;
         GetWindowThreadProcessId(other, &pid);
         AllowSetForegroundWindow(pid);  // we were started by the user, so we may pass the foreground on
-        COPYDATASTRUCT cd = {kCopyDataOpen, (DWORD)((file.size() + 1) * sizeof(wchar_t)), (void*)file.c_str()};
+        COPYDATASTRUCT cd = {startInEdit_ ? kCopyDataEdit : kCopyDataOpen, (DWORD)((file.size() + 1) * sizeof(wchar_t)),
+                             (void*)file.c_str()};
         DWORD_PTR result = 0;
         if (SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 5000, &result) && result) return true;
     }
@@ -205,6 +208,7 @@ void App::InitThread() {
         {kPropIdle, "idle-active", MPV_FORMAT_FLAG}, {kPropEof, "eof-reached", MPV_FORMAT_FLAG},
     };
     for (auto& p : props) g_mpv.mpv_observe_property(h, p.id, p.name, p.f);
+    g_mpv.mpv_hook_add(h, 0, "on_preloaded", 0);  // DrainEvents picks the audio tracks before anything is decoded
     if (g_mpv.mpv_initialize(h) < 0) {
         g_mpv.mpv_terminate_destroy(h);
         PostMessageW(hwnd_, WM_APP_MPV_READY, 0, 0);
@@ -220,6 +224,7 @@ void App::InitThread() {
     }
     if (!file.empty()) {
         IssueLoad(h, file, start);
+        if (startInEdit_) mpvx::SetFlag(h, "pause", true);  // Edit mode opens files paused
         util::TimingLog("init: loadfile issued");
     }
     PostMessageW(hwnd_, WM_APP_MPV_READY, 1, (LPARAM)h);
@@ -241,6 +246,7 @@ void App::OnMpvReady(bool ok) {
         start = pendingStart_;
     }
     if (!file.empty()) IssueLoad(mpv_, file, start);  // opened while libmpv was still starting
+    if (!file.empty() && EditActive()) mpvx::SetFlag(mpv_, "pause", true);
 }
 
 // ------------------------------------------------------------------------------------------------ files
@@ -327,9 +333,11 @@ void App::Open(const std::wstring& rawPath) {
         pendingStart_ = start;
         return;
     }
-    if (audioMixed_) {  // the mix graph names this file's tracks; the next one may have fewer
+    if (!audioPlan_.empty()) {  // it names this file's tracks; the next one may have others
         mpvx::SetStr(mpv_, "lavfi-complex", "");
-        audioMixed_ = false;
+        mpvx::SetStr(mpv_, "aid", "auto");
+        audioPlan_.clear();
+        audioMixed_ = 0;
     }
     IssueLoad(mpv_, path, start);
     if (EditActive()) mpvx::SetFlag(mpv_, "pause", true);  // Edit mode opens files paused, like FastCut
@@ -482,10 +490,14 @@ void App::DrainEvents() {
         case MPV_EVENT_PROPERTY_CHANGE:
             OnProperty((mpv_event_property*)e->data);
             break;
+        case MPV_EVENT_HOOK:  // on_preloaded: the tracks are known, and mpv waits
+            ApplyAudioMix();
+            g_mpv.mpv_hook_continue(mpv_, ((mpv_event_hook*)e->data)->id);
+            break;
         case MPV_EVENT_FILE_LOADED:
             util::TimingLog("file loaded");
             UpdateTitle();
-            ApplyAudioMix(false);
+            if (audioMixed_) ShowAudioMix();
             LoadAvDelay();
             break;
         case MPV_EVENT_VIDEO_RECONFIG:

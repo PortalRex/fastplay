@@ -47,6 +47,7 @@ public:
     std::wstring DebugState() const;                 // one line for test logs
     void SetOption(const std::wstring& key, const std::wstring& value);  // tests: cut_mode, merge, size_mb, format
     bool JobRunning() const { return jobRunning_; }
+    bool Keeps(int stream) const;                    // ticked in the Tracks tab (or not known yet)
     void JumpTo(double t) { Seek(t); }               // marker navigation (View-mode keys fall through)
     double Position() const { return Pos(); }
     void MarkersChanged();                           // App's marker list changed: redraw the timeline
@@ -79,6 +80,8 @@ private:
     void UpdateUiForMedia();
     void UpdateLoadIndicators();
     void RebuildTrackList();
+    void ShowTicks();                                // the Tracks tab's boxes as they are in media_
+    void TracksChanged();                            // ... and everything that depends on them
     void RefreshFileList();
     void SetStatus(const std::wstring& text, const std::wstring& output = L"", int kind = -1);
     void RunJob(const std::wstring& name, std::function<std::pair<std::wstring, std::wstring>(ProgressFn, Cancel*)> work,

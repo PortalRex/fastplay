@@ -77,7 +77,11 @@ the pre-warm itself takes as long as the device libmpv would have created.
 - **Audio**: output device menu, volume boost up to 150 / 200 %, normalize (dynaudnorm), **mix all audio tracks**
   (on by default): files with two or more audio tracks (ShadowPlay game + mic, OBS multi-track) play them summed
   together through mpv's `lavfi-complex` (`amix`, no level change), and Discord-ready exports mix them into one track
-  too, since Discord only plays the first. Lossless exports keep the tracks apart. Toggle in the Audio menu.
+  too, since Discord only plays the first. Lossless exports keep the tracks apart. Toggle in the Audio menu. The mix is
+  chosen in mpv's `on_preloaded` hook, before anything is decoded: chosen later, playback went on at the next keyframe,
+  half a second into ShadowPlay's recordings and four into other ones. Monitor Recorder's clips already hold mixes as
+  tracks of their own ("Everything", "All programs"). Those are played and exported as they are instead of being added
+  to the tracks in them.
 - **Fix delay** (Audio menu): for recordings whose sound comes seconds late (capture cards), drifting over time.
   FastPlay reads the whole file in the background (idle CPU, very low disk priority; about 5 s per minute of 1440p60
   on a hard disk), matches moments where the picture changes with moments where the sound changes, and finds the
@@ -119,8 +123,8 @@ before and after: 464 / 476 ms median). Entering Edit mode on the 32 GB recordin
 now 1.7 s).
 
 Layout as in FastCut: menu strip (File / Edit / Playback / View / Tools), video, side panel with **Segments** (cards with
-include checkbox, cut warnings, drag to reorder), **Tracks** (which streams to export, rotation override, stream
-details, extract all) and **Files** (FastPlay's playlist: open, reorder, merge files, export all), the timeline
+include checkbox, cut warnings, drag to reorder), **Tracks** (which streams to export; you hear what is ticked, so
+unticking one program's sound mutes it at once; rotation override, stream details, extract all) and **Files** (FastPlay's playlist: open, reorder, merge files, export all), the timeline
 (ruler, thumbnail strip, waveform, keyframe marks, segment bars: drag to create, move, resize with Shift snapping to
 keyframes, wheel zoom, middle/Alt drag pan, timeline markers with their labels), the transport row (`[` start box, transport, time box, volume, end box
 `]`) and the export bar (tracks, loading progress, status, progress + cancel, Discord toggle and size limit, format,
@@ -302,13 +306,16 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
 - `FASTPLAY_TEST=1`: the window opens off every screen, muted, never activated, with its own instance and no
   writes to settings or history. `FASTPLAY_TEST=visible` is the same but on screen, for hand-driven UI tests. `FASTPLAY_TIMING=<file>` appends start-up milestones (ms since process creation).
   `FASTPLAY_MPV_OPTS="name=value;..."` passes extra mpv options. `--start=SECONDS`, `--bench-exit`.
+- `fastplay.exe <file> --edit` opens the file in Edit mode, paused at its start (for other programs, such as Monitor
+  Recorder's gallery).
 - `tools\fpctl.ps1 -ProcessId <pid> -Command "action <id>" | "seek <s>" | "hover <s>" | "open <path>" |
   "menu <id>" | "clip <out>" | "get <property>" | "state"` drives a running player over `WM_COPYDATA` (no simulated
   input; `get`/`state` write to the `FASTPLAY_TIMING` log). `-Shot <png> [-Class <window class>]` saves a PrintWindow
   image. `tools\run-test.ps1` and `tools\seektest.ps1` use it. `FASTPLAY_INSTANCE=<name>` gives a test run its own
   single-instance name (used to benchmark the warm tray instance).
 - Edit mode in tests: `edit <action id>` runs an Edit-mode action, `editset cut_mode|merge|size_mb|discord|format
-  <value>` changes export options, `editstate` logs the segments and status. In test mode jobs write only to
+  <value>` changes export options, `editset tab <n>` and `editset track_on|track_off <row>` work the side panel,
+  `editstate` logs the segments, the ticked tracks and the status. In test mode jobs write only to
   `FASTPLAY_EDIT_OUT` (else FastPlay's cache folder), confirmation dialogs are skipped and message boxes are logged.
 - `tools\media-test.ps1 -Files a.mov,b.mkv`: per file, first frame, libmpv's view against ffprobe (format, codecs,
   hwdec, length), a seek to the middle, Edit mode (probe + keyframes) and a 5 s keyframe-cut export into `-OutDir`.

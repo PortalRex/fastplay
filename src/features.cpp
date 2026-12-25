@@ -682,13 +682,13 @@ void App::DiscordClip() {
         try {
             edit::MediaInfo m = edit::Probe(path, cancel.get());
             std::vector<int> streams;
-            int audio = 0;
             for (const auto& st : m.streams) {
                 if (!st.keep) continue;
                 if (st.encrypted) throw edit::EditError(L"This file is DRM-protected (copy-protected tracks), so it can't be cut.");
                 streams.push_back(st.index);
-                audio += st.type == "audio";
             }
+            int audio = 0;  // the tracks that are added up
+            for (int index : m.EachSoundOnce(streams)) audio += m.streams[index].type == "audio";
             edit::KeyframeIndex kfi = m.Video() ? edit::Keyframes(m, m.Video()->index, cancel.get()) : edit::KeyframeIndex{};
             std::atomic<int> lastPct{-2};
             edit::ProgressFn progress = [&lastPct, notify](double f, const std::wstring& msg) {
@@ -917,8 +917,8 @@ bool App::ExtraAction(Act a) {
     case Act::FixAudioDelay: FixAudioDelay(); return true;
     case Act::MixAudio:
         s_.mixAudioTracks = !s_.mixAudioTracks;
-        ApplyAudioMix(true);
-        if (!audioMixed_) mpvx::ShowText(mpv_, s_.mixAudioTracks ? L"Mix all audio tracks: on" : L"Mix all audio tracks: off");
+        ApplyAudioMix();
+        ShowAudioMix();
         return true;
     default: return false;
     }

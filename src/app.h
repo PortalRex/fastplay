@@ -46,6 +46,7 @@ enum : UINT {
 };
 
 constexpr ULONG_PTR kCopyDataOpen = 0x464C5059;    // 'FPLY': WM_COPYDATA payload: UTF-16 paths separated by '\n'
+constexpr ULONG_PTR kCopyDataEdit = 0x46504544;    // 'FPED': the same, to open in Edit mode
 constexpr ULONG_PTR kCopyDataCommand = 0x46504143; // 'FPAC': "action <id>", "hover <sec>", "seek <sec>" (scripting/tests)
 
 struct BarState {
@@ -185,7 +186,8 @@ private:
     void OnClipDone(bool ok, std::wstring* msg);
     void DiscordClip();                                               // A-B range -> small MP4, copied (Ctrl+Shift+C)
     void OnDiscordClipDone(DiscordClipResult* r);
-    void ApplyAudioMix(bool announce);                                // mpv lavfi-complex amix of all audio tracks
+    void ApplyAudioMix();                                             // which audio tracks play, or which one
+    void ShowAudioMix();                                              // says so on the picture
 
     // avdelay.cpp: Audio > Fix delay (whole-file audio delay measured in the background, remembered per file)
     void FixAudioDelay();                     // starts the measurement / stops it / turns the fix off
@@ -249,6 +251,7 @@ private:
     POINT hoverAnchor_ = {};
     std::wstring hoverLabel_;           // marker label shown in the hover preview
     double startOverride_ = -1;          // --start=SECONDS
+    bool startInEdit_ = false;           // --edit
     double pendingStart_ = 0;
     HANDLE instanceMutex_ = nullptr;
 
@@ -314,7 +317,8 @@ private:
     std::shared_ptr<edit::Cancel> dclipCancel_;
     bool dclipBusy_ = false;
 
-    bool audioMixed_ = false;  // lavfi-complex is mixing this file's audio tracks
+    std::string audioPlan_;  // what mpv was told to play for this file: a mix graph, one track, or "" (its own choice)
+    int audioMixed_ = 0;     // how many tracks that graph adds up
 
     // Fix delay
     std::thread avsyncThread_;

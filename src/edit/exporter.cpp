@@ -360,6 +360,7 @@ struct Exporter::Impl {
          ProgressFn p)
         : m(m_), s(s_), streams(std::move(st)), rotation(rot), speed(sp), kfi(k), progress(std::move(p)),
           keyframes(kfi.pts) {
+        if (AddsSoundUp()) streams = m.EachSoundOnce(streams);
         if (keyframes.size() > 1) {
             maxGop = 0;
             for (size_t i = 1; i < keyframes.size(); i++) maxGop = std::max(maxGop, keyframes[i] - keyframes[i - 1]);
@@ -1156,11 +1157,12 @@ struct Exporter::Impl {
 
     // "Mix all audio tracks" for Discord-ready exports: Discord (and most players) only play the first audio track, so
     // game + mic recordings (ShadowPlay, OBS multi-track) would lose all but one. Lossless exports keep them apart.
+    bool AddsSoundUp() const { return s.mixAudio && s.discordReady; }
     int AudioKept() const {
         auto k = KeptStreams();
         return (int)std::count_if(k.begin(), k.end(), [](auto& st) { return st.type == "audio"; });
     }
-    bool MixAudio() const { return s.mixAudio && s.discordReady && AudioKept() >= 2; }
+    bool MixAudio() const { return AddsSoundUp() && AudioKept() >= 2; }
 
     // Rewrites an output with its audio tracks summed into one (video and subtitles copied).
     void MixTracks(const std::wstring& path, double dur, double baseFrac, double span, Cancel* ct) const {

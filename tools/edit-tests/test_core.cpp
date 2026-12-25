@@ -153,7 +153,7 @@ static void TestUtil() {
     StreamInfo v;
     v.type = "video"; v.width = 1920; v.height = 1080; v.fps = 30000.0 / 1001; v.pixFmt = "yuv420p"; v.bitRate = 6000123;
     v.rotation = 90; v.title = L"Cam";
-    CHECK(v.Details() == L"1920x1080 29.97fps yuv420p 6000kb/s rot 90\u00B0 \"Cam\"", "Details %s", U(v.Details()).c_str());
+    CHECK(v.Details() == L"\"Cam\" 1920x1080 29.97fps yuv420p 6000kb/s rot 90\u00B0", "Details %s", U(v.Details()).c_str());
     StreamInfo a;
     a.type = "audio"; a.sampleRate = 48000; a.channels = 2;
     CHECK(a.Details() == L"48000Hz 2ch", "Details audio");
@@ -667,6 +667,57 @@ static void TestSegio() {
     SetEnvironmentVariableW(L"FASTCUT_HOME", nullptr);
 }
 
+// Audio tracks that hold other ones (Monitor Recorder's clips): their names, the ticks, and what has to be added up.
+static void TestTracks() {
+    printf("\n== tracks ==\n");
+    using Numbers = std::vector<int>;
+    for (const wchar_t* handler : {L"SoundHandler", L"SoundHandle", L"Mainconcept MP4 Sound Media Handler", L"Core Media Audio", L""})
+        CHECK(TrackTitle(L"", handler).empty(), "%s says nothing", U(handler).c_str());
+    CHECK(TrackTitle(L"", L"Discord") == L"Discord", "a handler name that says something");
+    CHECK(TrackTitle(L"Commentary", L"Discord") == L"Commentary", "a title comes first");
+
+    auto media = [](std::initializer_list<const wchar_t*> sounds) {
+        MediaInfo m;
+        m.streams.resize(1 + sounds.size());
+        m.streams[0].type = "video";
+        for (size_t i = 1; i < m.streams.size(); i++) {
+            m.streams[i].index = (int)i;
+            m.streams[i].type = "audio";
+            m.streams[i].title = sounds.begin()[i - 1];
+        }
+        return m;
+    };
+    auto kept = [](const MediaInfo& m) {
+        Numbers r;
+        for (const auto& s : m.streams)
+            if (s.keep) r.push_back(s.index);
+        return r;
+    };
+    const Numbers all = {0, 1, 2, 3, 4, 5};
+    MediaInfo m = media({L"Everything", L"Microphone", L"All programs", L"Discord", L"portal2"});
+    CHECK(m.EachSoundOnce(all) == Numbers({0, 1}), "everything kept: only the ready mix is needed");
+    m.Keep(4, false);
+    CHECK(kept(m) == Numbers({0, 2, 5}), "without Discord both mixes go too");
+    CHECK(m.EachSoundOnce(kept(m)) == kept(m), "what is left is added up");
+    m.Keep(4, true);
+    CHECK(kept(m) == all, "with Discord again the mixes are back");
+    m.Keep(2, false);
+    CHECK(kept(m) == Numbers({0, 3, 4, 5}), "the microphone is only in the first mix");
+    CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 3}), "the mix of the programs is enough then");
+    m.Keep(1, true);
+    CHECK(kept(m) == all, "ticking a mix brings back what it holds");
+    m.Keep(1, false);
+    CHECK(kept(m) == Numbers({0, 2, 3, 4, 5}), "unticking a mix leaves the tracks in it");
+    CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 2, 3}), "microphone and programs");
+    m.Keep(0, false);
+    CHECK(kept(m) == Numbers({2, 3, 4, 5}), "the picture has nothing to do with it");
+
+    MediaInfo other = media({L"", L"", L"Everything else"});
+    CHECK(other.EachSoundOnce({0, 1, 2, 3}) == Numbers({0, 1, 2, 3}), "other recordings: all tracks are added up");
+    other.Keep(1, false);
+    CHECK(kept(other) == Numbers({0, 2, 3}), "other recordings: only the tick itself changes");
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc >= 2 && wcsncmp(argv[1], L"--", 2) == 0 && wcscmp(argv[1], L"--full-check") != 0) return Child(argc, argv);
     SetConsoleOutputCP(CP_UTF8);
@@ -679,6 +730,7 @@ int wmain(int argc, wchar_t** argv) {
         TestHistoryMerge();
         TestRun();
         TestSegio();
+        TestTracks();
         TestSmall();
         TestSynthetic();
         TestBig(full);

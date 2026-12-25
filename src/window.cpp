@@ -7,6 +7,7 @@
 #include <shobjidl.h>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace {
 
@@ -15,8 +16,9 @@ enum : UINT {
 };
 
 struct TrackInfo {
-    std::string type, title, lang, codec;
-    int64_t id = 0;
+    std::string type, lang, codec;
+    std::wstring title;
+    int64_t id = 0, stream = -1;  // mpv's number among the tracks of its type, ffmpeg's in the file
     bool selected = false, external = false;
 };
 
@@ -29,20 +31,28 @@ std::vector<TrackInfo> GetTracks(mpv_handle* h) {
             mpv_node& t = n.u.list->values[i];
             if (t.format != MPV_FORMAT_NODE_MAP) continue;
             TrackInfo ti;
+            std::wstring handler;
             for (int k = 0; k < t.u.list->num; k++) {
                 const char* key = t.u.list->keys[k];
                 mpv_node& v = t.u.list->values[k];
                 if (v.format == MPV_FORMAT_STRING) {
                     if (!strcmp(key, "type")) ti.type = v.u.string;
-                    else if (!strcmp(key, "title")) ti.title = v.u.string;
+                    else if (!strcmp(key, "title")) ti.title = util::Wide(v.u.string);
                     else if (!strcmp(key, "lang")) ti.lang = v.u.string;
                     else if (!strcmp(key, "codec")) ti.codec = v.u.string;
-                } else if (v.format == MPV_FORMAT_INT64 && !strcmp(key, "id")) ti.id = v.u.int64;
-                else if (v.format == MPV_FORMAT_FLAG) {
+                } else if (v.format == MPV_FORMAT_INT64) {
+                    if (!strcmp(key, "id")) ti.id = v.u.int64;
+                    else if (!strcmp(key, "ff-index")) ti.stream = v.u.int64;
+                } else if (v.format == MPV_FORMAT_NODE_MAP && !strcmp(key, "metadata")) {
+                    for (int j = 0; j < v.u.list->num; j++)
+                        if (!strcmp(v.u.list->keys[j], "handler_name") && v.u.list->values[j].format == MPV_FORMAT_STRING)
+                            handler = util::Wide(v.u.list->values[j].u.string);
+                } else if (v.format == MPV_FORMAT_FLAG) {
                     if (!strcmp(key, "selected")) ti.selected = v.u.flag != 0;
                     else if (!strcmp(key, "external")) ti.external = v.u.flag != 0;
                 }
             }
+            ti.title = edit::TrackTitle(ti.title, handler);
             r.push_back(ti);
         }
     }
@@ -52,7 +62,7 @@ std::vector<TrackInfo> GetTracks(mpv_handle* h) {
 
 std::wstring TrackLabel(const TrackInfo& t) {
     std::wstring s = std::to_wstring(t.id) + L": ";
-    if (!t.title.empty()) s += util::Wide(t.title);
+    s += t.title;
     if (!t.lang.empty()) s += (t.title.empty() ? L"" : L" ") + std::wstring(L"[") + util::Wide(t.lang) + L"]";
     if (!t.codec.empty()) s += L" (" + util::Wide(t.codec) + L")";
     if (t.external) s += L" external";
@@ -727,7 +737,7 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
             RunCommand(c);
             return TRUE;
         }
-        if (cd->dwData != kCopyDataOpen) break;
+        if (cd->dwData != kCopyDataOpen && cd->dwData != kCopyDataEdit) break;
         // Busy (a file open in a shown window): decline, and the sender opens its own window.
         if (!s_.sameWindow && !inTray_ && !path_.empty()) return FALSE;
         std::wstring p((const wchar_t*)cd->lpData, cd->cbData / sizeof(wchar_t));
@@ -742,6 +752,7 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
             if (nl > pos) files.push_back(p.substr(pos, nl - pos));
             pos = nl + 1;
         }
+        if (cd->dwData == kCopyDataEdit && !EditActive()) ToggleEditMode();  // first, because it opens files paused
         if (!files.empty()) OpenFiles(files, false);
         return TRUE;
     }
@@ -961,28 +972,48 @@ void App::HoverSeek(double t, POINT anchor, const std::wstring& label) {
     thumbWnd_->Show(th, t, anchor, dpi_, label);
 }
 
-// "Mix all audio tracks": mpv's lavfi-complex sums every audio track of the file into the one audio output (video
-// track selection stays normal). Only for files with two or more tracks; cleared before every load (Open), since a
-// graph naming tracks the next file doesn't have would stop it from playing.
-void App::ApplyAudioMix(bool announce) {
+// "Mix all audio tracks": mpv's lavfi-complex sums the audio tracks of the file into the one audio output (video track
+// selection stays normal). A ready mix among them (Monitor Recorder's clips) plays instead of the tracks it holds, and
+// in Edit mode only the ticked tracks count, so what is heard is what an export will have. Called while a file is being
+// opened, before anything is decoded, and again whenever the answer may have changed.
+void App::ApplyAudioMix() {
     if (!mpv_ || !bar_.hasFile) return;
-    std::vector<int64_t> ids;
-    for (const auto& t : GetTracks(mpv_))
-        if (t.type == "audio") ids.push_back(t.id);
-    bool want = s_.mixAudioTracks && ids.size() >= 2;
-    if (!want && !audioMixed_) return;
-    std::string graph;
-    if (want) {
-        for (int64_t id : ids) graph += "[aid" + std::to_string(id) + "]";
-        graph += "amix=inputs=" + std::to_string(ids.size()) + ":duration=first:normalize=0[ao]";
+    std::vector<TrackInfo> all, kept, play;
+    for (const auto& t : GetTracks(mpv_)) {
+        if (t.type != "audio") continue;
+        all.push_back(t);
+        if (t.external || !EditActive() || editor_->Keeps((int)t.stream)) kept.push_back(t);
     }
-    mpvx::SetStr(mpv_, "lavfi-complex", graph.c_str());
-    // The graph took the audio output over and left no track selected ("auto" doesn't reselect mid-file).
-    if (!want && !ids.empty()) mpvx::SetStr(mpv_, "aid", std::to_string(ids[0]).c_str());
-    audioMixed_ = want;
-    util::TimingLog(("audio mix: " + (want ? graph : std::string("off"))).c_str());
-    if (announce || want)
-        mpvx::ShowText(mpv_, want ? L"Mixing " + std::to_wstring(ids.size()) + L" audio tracks" : L"Mix all audio tracks: off", 2000);
+    std::copy_if(kept.begin(), kept.end(), std::back_inserter(play), [&](const TrackInfo& t) {
+        return std::none_of(kept.begin(), kept.end(), [&](const TrackInfo& mix) { return edit::HoldsTrack(mix.title, t.title); });
+    });
+    const bool mix = s_.mixAudioTracks && play.size() >= 2;
+    std::string plan;
+    if (mix) {
+        for (const auto& t : play) plan += "[aid" + std::to_string(t.id) + "]";
+        plan += "amix=inputs=" + std::to_string(play.size()) + ":duration=first:normalize=0[ao]";
+    } else if (s_.mixAudioTracks && play.size() < all.size()) {
+        plan = play.empty() ? "no" : std::to_string(play[0].id);
+    }
+    if (plan == audioPlan_) return;
+    const double pos = mpvx::GetDouble(mpv_, "time-pos", -1);  // -1: nothing plays yet
+    mpvx::SetStr(mpv_, "lavfi-complex", mix ? plan.c_str() : "");
+    if (!mix) {
+        // Without the graph no track is selected any more, and "auto" doesn't select one mid-file. mpv ignores a value
+        // that it was given before, even if the graph has taken over since, so it gets another one first.
+        mpvx::SetStr(mpv_, "aid", "no");
+        mpvx::SetStr(mpv_, "aid", (plan.empty() ? std::to_string(all[0].id) : plan).c_str());
+    }
+    audioPlan_ = plan;
+    audioMixed_ = mix ? (int)play.size() : 0;
+    util::TimingLog(("audio: " + (plan.empty() ? "first track" : plan)).c_str());
+    // mpv would go on at the next keyframe, 4 s later in some recordings.
+    if (pos >= 0) mpvx::CmdAsync(mpv_, {"seek", std::to_string(pos).c_str(), "absolute+exact"});
+}
+
+void App::ShowAudioMix() {
+    mpvx::ShowText(mpv_, audioMixed_ ? L"Mixing " + std::to_wstring(audioMixed_) + L" audio tracks"
+                                     : std::wstring(L"Mix all audio tracks: ") + (s_.mixAudioTracks ? L"on" : L"off"), 2000);
 }
 
 void App::RunCommand(const std::wstring& cmd) {

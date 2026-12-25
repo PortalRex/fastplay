@@ -93,6 +93,47 @@ static void ExportCase(const char* name, const MediaInfo& m, const KeyframeIndex
     }
 }
 
+// How loud a file's first audio track is on average, in dB.
+static double Loudness(const std::wstring& path) {
+    auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:0", L"-af", L"volumedetect",
+                                    L"-f", L"null", L"-"}, nullptr);
+    size_t at = r.err.find("mean_volume:");
+    return at == std::string::npos ? 0 : atof(r.err.c_str() + at + 12);
+}
+
+// A clip like Monitor Recorder's: a mix, the microphone, the mix of the programs, and two programs. A Discord-ready
+// export must not add the mixes to what they hold: three tones of 0.1 are -18.2 dB together, all five tracks -9.6 dB.
+static void RecorderClip(const EditSettings& base) {
+    std::wstring clip = std::wstring(kOut) + L"\\tracks.mp4";
+    std::vector<std::wstring> args = {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
+                                      L"testsrc2=s=320x240:r=30:d=6"};
+    const std::pair<const wchar_t*, const wchar_t*> tracks[] = {
+        {L"Everything", L"0.1*sin(600*PI*t)+0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)"}, {L"Microphone", L"0.1*sin(600*PI*t)"},
+        {L"All programs", L"0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)"}, {L"Discord", L"0.1*sin(1400*PI*t)"},
+        {L"portal2", L"0.1*sin(3000*PI*t)"}};
+    for (auto& t : tracks) args.insert(args.end(), {L"-f", L"lavfi", L"-i", std::wstring(L"aevalsrc='") + t.second + L"':s=48000:d=6"});
+    for (int i = 0; i < 6; i++) args.insert(args.end(), {L"-map", std::to_wstring(i)});
+    for (int i = 0; i < 5; i++)
+        args.insert(args.end(), {L"-metadata:s:a:" + std::to_wstring(i), std::wstring(L"handler_name=") + tracks[i].first});
+    args.insert(args.end(), {L"-c:v", L"libx264", L"-pix_fmt", L"yuv420p", L"-c:a", L"aac", clip});
+    ff::Run(ff::Ffmpeg(), args, nullptr).Check();
+    MediaInfo m = Probe(clip, nullptr);
+    KeyframeIndex kfi = Keyframes(m, m.Video()->index, nullptr);
+    EditSettings s = base;
+    s.discordReady = s.mixAudio = true;
+    for (int muted : {0, 4}) {
+        if (muted) m.Keep(muted, false);
+        s.nameTemplate = muted ? L"{name}-without-discord" : L"{name}-all";
+        ExportCase(muted ? "recorder clip without one program" : "recorder clip", m, kfi, s, {Segment{0, 6}});
+        std::wstring out = std::wstring(kOut) + (muted ? L"\\tracks-without-discord.mp4" : L"\\tracks-all.mp4");
+        double loudness = Loudness(out), expected = muted ? -20.0 : -18.2;
+        size_t sounds = Probe(out, nullptr).streams.size() - 1;
+        bool ok = std::abs(loudness - expected) < 0.4 && sounds == 1;
+        if (!ok) failures++;
+        printf("  %s: %zu audio track, %.1f dB (expected 1 and %.1f dB)\n", ok ? "OK" : "FAILED", sounds, loudness, expected);
+    }
+}
+
 static int CountTempFiles() {
     int n = 0;
     WIN32_FIND_DATAW fd;
@@ -174,6 +215,11 @@ int main() {
         ExportCase("discord 1MB", m, kfi, s, one);
         s.merge = true;
         ExportCase("discord 1MB merged", m, kfi, s, segs);
+    }
+    try {
+        RecorderClip(base);
+    } catch (const std::exception& e) {
+        PrintError("recorder clip", e);
     }
     printf("\ntemp files left after exports: %d\n", CountTempFiles());
 

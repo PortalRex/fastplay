@@ -65,7 +65,19 @@ struct MediaInfo {
     const StreamInfo* Video() const;  // first non-cover-art video stream
     const StreamInfo* Audio() const;
     double MediaDuration() const;     // longest audio/video stream (container duration can be stretched by subtitles)
+
+    void Keep(size_t stream, bool keep);  // a tick in the Tracks tab; ready mixes follow what they hold
+    // These stream indexes without the audio tracks that are part of another one of them, so nothing is heard twice.
+    std::vector<int> EachSoundOnce(const std::vector<int>& indexes) const;
 };
+
+// Monitor Recorder's clips have an audio track per program and, before those, ready mixes: "Everything", and "All
+// programs" (without the microphone). Whether the first of these two tracks holds the second, by their names.
+bool HoldsTrack(const std::wstring& mix, const std::wstring& track);
+
+// What a file calls a track. MP4 files have no titles, only a handler name, and that often says nothing
+// ("SoundHandler"): then this is empty.
+std::wstring TrackTitle(const std::wstring& title, const std::wstring& handler);
 
 // Edit-mode settings, stored in fastplay.ini section [edit] (FastCut's settings.json fields).
 struct EditSettings {

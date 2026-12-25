@@ -123,7 +123,7 @@ MediaInfo ParseProbe(const std::wstring& path, const std::string& json) {
             s.fps = avg > 0 ? avg : Rate(st.Str("r_frame_rate"));
             if (const Json* tags = st.Get("tags"); tags && tags->kind == Json::Object) {
                 s.language = util::Wide(tags->Str("language"));
-                s.title = util::Wide(tags->Str("title"));
+                s.title = TrackTitle(util::Wide(tags->Str("title")), util::Wide(tags->Str("handler_name")));
                 // Matroska keeps per-stream length in a DURATION tag ("00:00:14.616000000").
                 double tagDur;
                 if (s.duration <= 0 && TryParseTime(util::Wide(tags->Str("DURATION")), &tagDur)) s.duration = tagDur;

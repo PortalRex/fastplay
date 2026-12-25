@@ -589,8 +589,8 @@ void Editor::BuildSidePanel() {
                     if (!self->rebuildingTracks_ && (lv->uChanged & LVIF_STATE) &&
                         ((lv->uNewState ^ lv->uOldState) & LVIS_STATEIMAGEMASK) && self->media_ &&
                         lv->iItem >= 0 && lv->iItem < (int)self->media_->streams.size()) {
-                        self->media_->streams[lv->iItem].keep = ListView_GetCheckState(self->trackList_, lv->iItem) != 0;
-                        self->UpdateSegHeader();
+                        self->media_->Keep(lv->iItem, ListView_GetCheckState(self->trackList_, lv->iItem) != 0);
+                        self->TracksChanged();
                     }
                 } else if (nm->code == NM_DBLCLK) {
                     self->Run(L"streaminfo");
@@ -923,6 +923,7 @@ void Editor::Enter() {
         if (media_ && media_->Video()) app_->StartThumbnails();
     }
     if (app_->mpv_ && !app_->path_.empty()) mpvx::SetFlag(app_->mpv_, "pause", true);
+    app_->ApplyAudioMix();
     app_->Layout();
     app_->UpdateTitle();
     UpdateChecks();
@@ -952,6 +953,7 @@ void Editor::Leave() {
     DarkTitleBar(app_->hwnd_, false);
     app_->Layout();
     app_->UpdateTitle();
+    app_->ApplyAudioMix();  // View mode plays the unticked tracks too
 }
 
 void Editor::MarkersChanged() {
@@ -1165,11 +1167,29 @@ void Editor::RebuildTrackList() {
             ListView_InsertItem(trackList_, &it);
             for (int c = 1; c < 5; c++) ListView_SetItemText(trackList_, (int)i, c, cells[c].data());
         }
-        for (size_t i = 0; i < media_->streams.size(); i++) ListView_SetCheckState(trackList_, (int)i, media_->streams[i].keep);
+        ShowTicks();
     }
     rebuildingTracks_ = false;
     SendMessageW(trackList_, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(trackList_, nullptr, TRUE);
+}
+
+void Editor::ShowTicks() {
+    const bool rebuilding = std::exchange(rebuildingTracks_, true);
+    for (size_t i = 0; i < media_->streams.size(); i++) ListView_SetCheckState(trackList_, (int)i, media_->streams[i].keep);
+    rebuildingTracks_ = rebuilding;
+}
+
+void Editor::TracksChanged() {
+    ShowTicks();
+    UpdateSegHeader();
+    app_->ApplyAudioMix();
+}
+
+bool Editor::Keeps(int stream) const {
+    if (!media_) return true;
+    return std::none_of(media_->streams.begin(), media_->streams.end(),
+                        [&](const StreamInfo& s) { return s.index == stream && !s.keep; });
 }
 
 void Editor::RefreshFileList() {
@@ -1301,6 +1321,10 @@ void Editor::SetOption(const std::wstring& key, const std::wstring& value) {
     else if (key == L"format") s_.format = value;
     else if (key == L"clipboard") s_.copyToClipboard = value == L"1";
     else if (key == L"clipboard_only") s_.clipboardOnly = value == L"1";
+    else if (key == L"tab") ShowTab(_wtoi(value.c_str()));
+    else if (key == L"track_on" || key == L"track_off") {  // the same way as a click on its box
+        ListView_SetCheckState(trackList_, _wtoi(value.c_str()), key == L"track_on");
+    }
     UpdateChecks();
     UpdateSegHeader();
 }
@@ -1315,6 +1339,11 @@ std::wstring Editor::DebugState() const {
     std::wstring s = L"edit: active " + std::to_wstring(active_) + L", media " + std::to_wstring(media_ != nullptr) +
                      L", keyframes " + std::to_wstring(kf_.pts.size()) + L", segments " + std::to_wstring(segs_.size());
     for (const auto& g : segs_) s += L" [" + Num(g.start) + L"-" + Num(g.end) + (g.enabled ? L"" : L" off") + L"]";
+    if (media_) {
+        s += L", kept";
+        for (const auto& st : media_->streams)
+            if (st.keep) s += L" " + std::to_wstring(st.index);
+    }
     s += L", selected " + std::to_wstring(tl_.selected) + L", job " + std::to_wstring(jobRunning_) + L", status: " +
          (created_ ? exportBar_.items[2].text : L"");
     return s;
