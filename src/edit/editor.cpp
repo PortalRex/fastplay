@@ -388,9 +388,10 @@ void Editor::BuildExportBar() {
     format.tip = L"Output format (click to change)";
     format.click = [this] {
         HMENU m = CreatePopupMenu();
+        std::wstring ext = media_ ? SameFormatExt(*media_) : Ext(file_);
         for (int i = 0; i < dialogs::kFormatCount; i++) {
             std::wstring f = dialogs::kFormats[i];
-            std::wstring label = f == L"same" ? L"Same (" + (file_.empty() ? std::wstring(L"input") : Ext(file_).substr(Ext(file_).empty() ? 0 : 1)) + L")"
+            std::wstring label = f == L"same" ? L"Same (" + (ext.empty() ? std::wstring(L"input") : ext.substr(1)) + L")"
                                               : util::Lower(f);
             for (auto& c : label) if (f != L"same") c = (wchar_t)towupper(c);
             AppendMenuW(m, MF_STRING | (s_.format == f ? MF_CHECKED : 0), 100 + i, label.c_str());

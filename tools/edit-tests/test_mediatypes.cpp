@@ -1,4 +1,4 @@
-﻿// Console tests for src/mediatypes.cpp: the type table and the playlist readers.
+// Console tests for src/mediatypes.cpp: the type table and the playlist readers.
 //   tools\edit-tests\build-mediatypes.cmd   (builds and runs; temp files under bench\edit-tests\mediatypes, removed)
 #include "../../src/mediatypes.h"
 #include "../../src/util.h"
@@ -57,7 +57,10 @@ static void TestTable() {
     CHECK(Exts(Kind::Archive, true).empty() && Exts(Kind::Archive, false).size() == 1, "rar not associated");
     size_t total = 0;
     for (const auto& c : Categories()) total += std::count(c.exts, c.exts + wcslen(c.exts), L' ') + 1;
-    CHECK(total == 124 - 10 + 4, "MPC-HC's 124 extensions less 10 libmpv can't play plus 4 of our own: %zu", total);
+    CHECK(total == 124 - 10 + 4 + 28 + 2, "MPC-HC's 124 less 10 libmpv can't play, plus 4 raw/GIF, 28 tracker, 2 camcorder: %zu", total);
+    // .mod is tracker music and camcorder video: in both filters, registered once.
+    CHECK(IsMedia(L"X.MOD") && IsMedia(L"x.tod") && IsMedia(L"x.xm") && IsMedia(L"x.s3m"), "mod family");
+    CHECK(has(audio, L"mod") && !has(video, L"mod") && has(video, L"tod"), "mod registered once");
     // The filter: pairs of NUL-terminated strings ending in an empty one.
     const wchar_t* f = OpenFilter();
     int parts = 0;
@@ -106,6 +109,24 @@ static void TestPlaylists() {
     CHECK(ReadPlaylist(g_tmp + L"\\missing.m3u").empty(), "missing file");
 }
 
+static void TestCutFormat() {
+    struct Case { const wchar_t* path; const char* demuxer; bool video; const wchar_t* ext; bool same; };
+    const Case cases[] = {
+        {L"MOV001.MOD", "mpeg", true, L"mpg", true},        {L"MOV001.TOD", "mpegts", true, L"ts", true},
+        {L"song.mod", "libopenmpt", false, L"flac", false}, {L"song.it", "libopenmpt", false, L"flac", false},
+        {L"a.mk3d", "matroska,webm", true, L"mkv", true},   {L"a.mk3d", "mkv", true, L"mkv", true},
+        {L"a.weba", "matroska,webm", false, L"mka", true},  {L"a.m4r", "mov,mp4,m4a,3gp,3g2,mj2", false, L"m4a", true},
+        {L"a.hdmov", "mov,mp4,m4a,3gp,3g2,mj2", true, L"mp4", true},
+        {L"a.mpv2", "mpegvideo", true, L"m2v", true},       {L"a.ape", "ape", false, L"flac", false},
+        {L"a.bik", "bink", true, L"mkv", false},            {L"a.MP4", "mov,mp4,m4a,3gp,3g2,mj2", true, L"mp4", true},
+        {L"a.wav", "wav", false, L"wav", true},             {L"noext", "matroska,webm", true, L"", true},
+    };
+    for (const auto& c : cases) {
+        CutFormat f = FormatForCut(c.path, c.demuxer, c.video);
+        CHECK(f.ext == c.ext && f.sameContainer == c.same, "%s (%s) -> %s", U(c.path).c_str(), c.demuxer, U(f.ext).c_str());
+    }
+}
+
 int wmain() {
     SetConsoleOutputCP(CP_UTF8);
     g_tmp = L"H:\\Claude\\fastplay\\bench\\edit-tests\\mediatypes";
@@ -113,6 +134,7 @@ int wmain() {
     CreateDirectoryW(g_tmp.c_str(), nullptr);
     TestTable();
     TestPlaylists();
+    TestCutFormat();
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((g_tmp + L"\\*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {

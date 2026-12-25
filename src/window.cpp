@@ -195,6 +195,8 @@ void App::CreateWindows(bool startHidden) {
         y = GetSystemMetrics(SM_YVIRTUALSCREEN);
     }
     DWORD ex = WS_EX_ACCEPTFILES | (onTop_ ? WS_EX_TOPMOST : 0);
+    // Windows activates the next window when the foreground one closes: never let that be a test copy.
+    if (util::TestOffScreen()) ex |= WS_EX_NOACTIVATE;
     hwnd_ = CreateWindowExW(ex, wc.lpszClassName, L"FastPlay", style, x, y, w, h, nullptr, nullptr, inst_, this);
     dpi_ = (int)GetDpiForWindow(hwnd_);
     video_ = CreateWindowExW(0, vc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0,

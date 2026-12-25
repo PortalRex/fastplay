@@ -45,4 +45,8 @@ std::vector<std::pair<double, double>> DetectSilence(const MediaInfo& m, double 
 std::vector<double> DetectScenes(const MediaInfo& m, double threshold, ProgressFn progress, Cancel* ct);
 }  // namespace tools
 
+// The extension (with its dot) "Same as input" exports get: the input's own, or its container's when ffmpeg can't
+// write that one (mediatypes::FormatForCut).
+std::wstring SameFormatExt(const MediaInfo& m);
+
 }  // namespace edit

@@ -412,7 +412,7 @@ std::vector<std::pair<std::string, std::wstring>> App::AudioDevices() {
 namespace {
 
 // Bump when the registered types change: a registration made by an older build is then redone at start-up.
-const wchar_t kFileTypesVersion[] = L"2";
+const wchar_t kFileTypesVersion[] = L"3";
 
 struct ProgId { const wchar_t* id; const wchar_t* description; mediatypes::Kind kind; };
 const ProgId kProgIds[] = {{L"FastPlay.Media", L"FastPlay video file", mediatypes::Kind::Video},
@@ -539,6 +539,8 @@ void App::SaveClip() {
     std::wstring name = util::FileName(path_);
     size_t dot = name.find_last_of(L'.');
     std::wstring base = name.substr(0, dot), ext = dot == std::wstring::npos ? L"mp4" : name.substr(dot + 1);
+    std::wstring cut = CutExt();
+    if (!cut.empty() && cut != util::Lower(ext)) ext = cut;  // e.g. mpg for a camcorder's .MOD
     std::wstring suggested = base + L" " + TimeForName(bar_.abA) + L"-" + TimeForName(bar_.abB) + L"." + ext;
     std::wstring filter = util::Lower(ext) + L" file";
     filter.push_back(L'\0');
@@ -551,6 +553,11 @@ void App::SaveClip() {
     std::wstring out = PickSaveFile(hwnd_, util::DirName(path_), suggested, filter.c_str(), ext.c_str());
     if (out.empty()) return;
     StartClip(out, ffmpeg);
+}
+
+std::wstring App::CutExt() {
+    bool video = mpvx::GetInt(mpv_, "dwidth", 0) > 0 && !mpvx::GetFlag(mpv_, "current-tracks/video/albumart");
+    return mediatypes::FormatForCut(path_, mpvx::GetStr(mpv_, "file-format"), video).ext;
 }
 
 void App::StartClip(const std::wstring& out, const std::wstring& ffmpeg) {
@@ -581,7 +588,10 @@ void App::StartClip(const std::wstring& out, const std::wstring& ffmpeg) {
         swprintf(num[1], 32, L"%.3f", bar_.abB - bar_.abA);
         cmd += std::wstring(L" -ss ") + num[0] + L" -i " + Quote(path_) + L" -t " + num[1];
     }
-    cmd += L" -map 0 -c copy -avoid_negative_ts make_zero " + Quote(out);
+    // Sound ffmpeg can't copy back into a file (tracker music, APE, ...) is saved as FLAC.
+    bool toFlac = mediatypes::ExtOf(out) == L"flac" && mediatypes::ExtOf(path_) != L"flac";
+    cmd += toFlac ? L" -map 0:a -c:a flac " : L" -map 0 -c copy -avoid_negative_ts make_zero ";
+    cmd += Quote(out);
     util::TimingLog(("clip: " + util::Utf8(cmd)).c_str());
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi = {};

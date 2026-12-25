@@ -104,9 +104,9 @@ foreach ($f in $Files) {
                 if ($state -and $state -match 'keyframes (\d+)') {
                     $r.edit = "probe+index {0} ms, {1} keyframes" -f [int]((Get-Date) - $t0).TotalMilliseconds, $matches[1]
                     $a = [math]::Round($target * 0.8, 1)
-                    Ctl "seek $a"; [void](WaitLog 'playback restart at' 10 (Count))
+                    $n = Count; Ctl "seek $a"; [void](WaitLog 'playback restart at' 10 $n)
                     Ctl 'edit setstart'
-                    Ctl ("seek {0}" -f ($a + 5)); [void](WaitLog 'playback restart at' 10 (Count))
+                    $n = Count; Ctl ("seek {0}" -f ($a + 5)); [void](WaitLog 'playback restart at' 10 $n)
                     Ctl 'edit setend'
                     Ctl 'editset cut_mode keyframe'
                     $t0 = Get-Date

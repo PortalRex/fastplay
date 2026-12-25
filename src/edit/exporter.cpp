@@ -1,6 +1,7 @@
 // Export.cs port: Exporter (lossless segment export, smart cut, Discord-ready re-encode, verify) and Tools.
 #include "exporter.h"
 #include "ffrun.h"
+#include "../mediatypes.h"
 #include "media.h"
 #include "segio.h"
 #include <objbase.h>
@@ -303,7 +304,7 @@ bool DiscordPlays(const StreamInfo& v, const std::wstring& ext) {
 // The output extension. Discord-ready turns video into MP4 (or MOV, what Discord embeds), except where the format
 // was chosen for what it is: WebM (Discord plays it), animations and sound-only files.
 std::wstring OutExtFor(const MediaInfo& m, const EditSettings& s, const std::vector<int>& streams) {
-    std::wstring chosen = s.format == L"same" ? Ext(m.path) : L"." + s.format;
+    std::wstring chosen = s.format == L"same" ? SameFormatExt(m) : L"." + s.format;
     bool keep = util::Lower(chosen) == L".webm" || Animated(chosen) || SoundOnly(chosen);
     if (s.discordReady && HasVideo(m, streams) && !keep) return s.format == L"mov" ? L".mov" : L".mp4";
     return chosen;
@@ -1315,6 +1316,11 @@ struct Exporter::Impl {
 Exporter::Exporter(const MediaInfo& m, const EditSettings& s, std::vector<int> streams, int rotation, double speed,
                    const KeyframeIndex& kfi, ProgressFn progress)
     : impl_(std::make_shared<Impl>(m, s, std::move(streams), rotation, speed, kfi, std::move(progress))) {}
+
+std::wstring SameFormatExt(const MediaInfo& m) {
+    std::wstring own = Ext(m.path), cut = mediatypes::FormatForCut(m.path, m.formatName, m.Video() != nullptr).ext;
+    return cut.empty() || L"." + cut == util::Lower(own) ? own : L"." + cut;
+}
 
 // Whether a Discord-ready export of 'seconds' has to re-encode the video: the codec won't play, or a lossless copy
 // would be over the size limit.

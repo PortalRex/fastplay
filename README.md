@@ -89,12 +89,17 @@ the pre-warm itself takes as long as the device libmpv would have created.
 - **Taskbar**: progress on the taskbar button and Previous / Play-Pause / Next buttons in its thumbnail (set up after
   the first frame, so COM never touches start-up).
 - **Open URL** (Ctrl+U) for direct media and stream URLs (no youtube-dl).
-- **File types**: MPC-HC's list (its `MediaFormats.cpp`), 118 extensions: video (AVI, MPEG/TS/M2TS, VOB, MKV/MK3D,
-  WebM, MP4/MOV/3GP, FLV, OGM, RealMedia, WMV/ASF, Bink, FLIC, IVF, AMV, MXF, DV, ...), audio (WAV, FLAC, MP3, AAC/M4A/
-  M4B, AIFF, AU, ALAC, APE, WavPack, TTA, TAK, Musepack, Opus, Ogg, WMA, AC-3/E-AC-3, DTS, AMR, CAF, DSF, ...), DVD
-  (`VIDEO_TS.IFO`) and Blu-ray folders (`index.bdmv`, `.mpls`), RAR archives, AviSynth scripts and playlists. The Open
+- **File types**: MPC-HC's list (its `MediaFormats.cpp`) plus tracker music and camcorder files, 147 extensions: video
+  (AVI, MPEG/TS/M2TS, VOB, MKV/MK3D, WebM, MP4/MOV/3GP, FLV, OGM, RealMedia, WMV/ASF, Bink, FLIC, IVF, AMV, MXF, DV,
+  ...), audio (WAV, FLAC, MP3, AAC/M4A/M4B, AIFF, AU, ALAC, APE, WavPack, TTA, TAK, Musepack, Opus, Ogg, WMA,
+  AC-3/E-AC-3, DTS, AMR, CAF, DSF, ...), DVD (`VIDEO_TS.IFO`) and Blu-ray folders (`index.bdmv`, `.mpls`), RAR
+  archives, AviSynth scripts and playlists. `.mod` is both tracker music (with XM, S3M, IT and 24 more, played by
+  libopenmpt) and the MPEG-2 video of JVC / Panasonic / Canon camcorders (with `.tod`); the content decides. The Open
   dialog filters by group or format, and next/previous file steps through all of them. Left out because libmpv can't
-  play them: MIDI, Audio CD tracks (`.cda`), DirectShow Media (`.dsm`) and OptimFROG (`.ofr`).
+  play them: MIDI, Audio CD tracks (`.cda`), DirectShow Media (`.dsm`) and OptimFROG (`.ofr`). Cuts in the source's
+  own format get the container's plain extension where ffmpeg can't write the original one (a camcorder's `.mod`
+  becomes `.mpg`, `.mk3d` becomes `.mkv`); sound it can't write back (tracker music, APE, ...) becomes FLAC, and such
+  files can't be overwritten with their edit.
 - **Playlists**: M3U/M3U8, PLS, ASX/WVX/WAX/WMX and MPC-HC's `.mpcpl` open as FastPlay's playlist (relative paths,
   `file://` URLs, ANSI/UTF-8/UTF-16 text, playlists inside playlists). A cue sheet plays its audio file with the tracks
   as chapters.

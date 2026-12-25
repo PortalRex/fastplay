@@ -4,6 +4,7 @@
 #include "../app.h"
 #include "../controls.h"
 #include "../dialogs.h"
+#include "../mediatypes.h"
 #include "eddialogs.h"
 #include "exporter.h"
 #include "ffrun.h"
@@ -569,7 +570,7 @@ void Editor::UpdateChecks() {
     UpdateExportBar();
     auto& bar = exportBar_.items;
     bar[11].text = s_.merge ? L"Merge cuts" : L"Separate files";
-    std::wstring ext = Ext(file_);
+    std::wstring ext = media_ ? SameFormatExt(*media_) : Ext(file_);
     std::wstring f = s_.format;
     std::wstring label = f == L"same" ? L"Same (" + (ext.empty() ? std::wstring(L"input") : ext.substr(1)) + L")" : f;
     if (f != L"same")
@@ -1448,6 +1449,13 @@ void Editor::Export(bool onlySelected, bool overwrite) {
         SetStatus(L"Only a file on disk can be overwritten.");
         return;
     }
+    if (canOverwrite && !mediatypes::FormatForCut(media_->path, media_->formatName, media_->Video() != nullptr).sameContainer) {
+        canOverwrite = false;  // tracker music, APE, ...: the edited version would be another format under the old name
+        if (overwrite) {
+            SetStatus(L"This format can't be written, so the original can't be overwritten. Export makes a new file.");
+            return;
+        }
+    }
     for (const auto& st : media_->streams)
         if (st.keep && st.encrypted) {
             SetStatus(L"This file is DRM-protected (copy-protected tracks), so it can't be cut or exported.", L"", 3);
@@ -1472,7 +1480,7 @@ void Editor::Export(bool onlySelected, bool overwrite) {
     }
     double speed = 1;
     if ((s_.confirmExport || overwrite) && !util::TestMode()) {
-        if (!dialogs::ExportOptions(app_->hwnd_, s_, (int)list.size(), Ext(media_->path), &speed,
+        if (!dialogs::ExportOptions(app_->hwnd_, s_, (int)list.size(), SameFormatExt(*media_), &speed,
                                     canOverwrite ? &overwrite : nullptr))
             return;
         SaveSettings();

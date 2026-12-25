@@ -10,7 +10,8 @@ namespace mediatypes {
 
 // MPC-HC's list (src/mpc-hc/MediaFormats.cpp, CMediaFormats::UpdateData), less what libmpv can't play: MIDI, Audio CD
 // tracks (.cda), DirectShow Media (.dsm .dsv .dsa .dss) and OptimFROG (.ofr .ofs). Plus a few raw streams FastPlay
-// already stepped through (hevc h264 y4m) and GIF.
+// already stepped through (hevc h264 y4m), GIF, tracker music (libopenmpt) and JVC / Panasonic / Canon camcorder files.
+// .mod is both of the last two; libmpv tells them apart by content.
 const std::vector<Category>& Categories() {
     static const std::vector<Category> list = {
         {L"AVI", L"avi", Kind::Video, true},
@@ -57,6 +58,10 @@ const std::vector<Category>& Categories() {
         {L"WavPack", L"wv", Kind::Audio, true},
         {L"WebM audio", L"weba", Kind::Audio, true},
         {L"Other audio", L"aob mlp thd mpl spx caf dsf eac3", Kind::Audio, true},
+        {L"Tracker music",
+         L"mod xm s3m it mptm mo3 mtm stm med okt 669 far ult umx amf ams dbm dmf gdm imf j2b mdl mt2 nst plm psm ptm stk",
+         Kind::Audio, true},
+        {L"Camcorder video", L"mod tod", Kind::Video, true},
         {L"Playlist", L"asx m3u m3u8 pls wvx wax wmx mpcpl", Kind::Playlist, true},
         {L"Cue sheet", L"cue", Kind::Playlist, true},
         {L"Shockwave Flash", L"swf", Kind::Video, true},
@@ -285,8 +290,32 @@ std::vector<std::wstring> Exts(Kind kind, bool associableOnly) {
     std::vector<std::wstring> out;
     for (const auto& c : Categories())
         if (c.kind == kind && (c.associate || !associableOnly))
-            for (auto& e : Split(c.exts)) out.push_back(e);
+            for (auto& e : Split(c.exts))
+                if (Find(e) == &c) out.push_back(e);
     return out;
+}
+
+CutFormat FormatForCut(const std::wstring& path, const std::string& demuxer, bool hasVideo) {
+    // Every extension in the table that ffmpeg has no writer for (checked against ffmpeg 7.0), tracker music aside.
+    static const std::vector<std::wstring> unknown = Split(
+        L"3ga 3gp2 3gpp alac aob ape apl bdmv bik dav divx dsf dtshd dtsma evo flc fli flic hdmov ifo m1a m2p m4r mk3d "
+        L"mod mp2v mp4v mpc mpe mpl mpls mpv2 mpv4 ogm pva ram rec rmvb smk snd ssif tak tod tp trp weba wm wmp");
+    std::wstring ext = ExtOf(path);
+    auto from = [&](const char* name) { return demuxer.find(name) != std::string::npos; };
+    if (from("openmpt")) return {L"flac", false};
+    if (std::find(unknown.begin(), unknown.end(), ext) == unknown.end()) return {ext, true};
+    if (from("mpegts")) return {L"ts", true};
+    if (from("mpegvideo")) return {L"m2v", true};
+    if (from("mpeg")) return {L"mpg", true};
+    if (from("matroska") || from("mkv")) return {hasVideo ? L"mkv" : L"mka", true};
+    if (from("mp4")) return {hasVideo ? L"mp4" : L"m4a", true};
+    if (from("asf")) return {hasVideo ? L"wmv" : L"wma", true};
+    if (from("ogg")) return {hasVideo ? L"ogv" : L"ogg", true};
+    if (from("avi")) return {L"avi", true};
+    if (from("mp3")) return {L"mpa", true};
+    if (from("dts")) return {L"dts", true};
+    if (demuxer == "au") return {L"au", true};
+    return {hasVideo ? L"mkv" : L"flac", false};
 }
 
 const wchar_t* OpenFilter() {

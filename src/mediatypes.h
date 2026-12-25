@@ -10,7 +10,7 @@ enum class Kind { Video, Audio, Playlist, Archive };
 
 struct Category {
     const wchar_t* name;  // shown in the Open dialog's filter list
-    const wchar_t* exts;  // space-separated, lower case, no dots
+    const wchar_t* exts;  // space-separated, lower case, no dots (one listed twice belongs to the first)
     Kind kind;
     bool associate;       // offered to Explorer ("Open with", Default apps); MPC-HC leaves RAR and AviSynth out
 };
@@ -26,6 +26,15 @@ bool IsMedia(const std::wstring& path);
 bool IsPlaylistFile(const std::wstring& path);
 // Every extension of a kind (Explorer registration), only the associable ones when `associableOnly`.
 std::vector<std::wstring> Exts(Kind kind, bool associableOnly);
+// The extension (no dot) for a lossless cut of `path` that keeps its format. ffmpeg picks the container by extension
+// and doesn't know every one FastPlay opens, so those get the plain one of the same container (.mod camcorder video ->
+// mpg, .mk3d -> mkv). Audio ffmpeg has no writer for (tracker music, APE, ...) becomes FLAC. `demuxer` is ffprobe's
+// format_name or mpv's file-format; `sameContainer` says whether the result may take the source's place.
+struct CutFormat {
+    std::wstring ext;
+    bool sameContainer;
+};
+CutFormat FormatForCut(const std::wstring& path, const std::string& demuxer, bool hasVideo);
 // GetOpenFileName filter: all media, video, audio, playlists, then each category, then all files.
 const wchar_t* OpenFilter();
 
