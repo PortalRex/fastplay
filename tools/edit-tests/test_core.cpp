@@ -705,12 +705,15 @@ static void TestTracks() {
     CHECK(kept(m) == Numbers({0, 3, 4, 5}), "the microphone is only in the first mix");
     CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 3}), "the mix of the programs is enough then");
     m.Keep(1, true);
-    CHECK(kept(m) == all, "ticking a mix brings back what it holds");
+    CHECK(kept(m) == Numbers({0, 1, 3, 4, 5}), "ticking a mix ticks only the mix");
+    CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 1}), "and it is enough then");
     m.Keep(1, false);
-    CHECK(kept(m) == Numbers({0, 2, 3, 4, 5}), "unticking a mix leaves the tracks in it");
-    CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 2, 3}), "microphone and programs");
+    CHECK(kept(m) == Numbers({0, 3, 4, 5}), "unticking a mix leaves the tracks in it");
     m.Keep(0, false);
-    CHECK(kept(m) == Numbers({2, 3, 4, 5}), "the picture has nothing to do with it");
+    CHECK(kept(m) == Numbers({3, 4, 5}), "the picture has nothing to do with it");
+    for (int i = 0; i < 6; i++) m.streams[i].keep = i == 0;
+    m.Keep(1, true);
+    CHECK(kept(m) == Numbers({0, 1}), "the complete sound alone");
 
     MediaInfo other = media({L"", L"", L"Everything else"});
     CHECK(other.EachSoundOnce({0, 1, 2, 3}) == Numbers({0, 1, 2, 3}), "other recordings: all tracks are added up");

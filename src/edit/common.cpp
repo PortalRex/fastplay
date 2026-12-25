@@ -133,16 +133,14 @@ void MediaInfo::Keep(size_t stream, bool keep) {
     auto isMix = [&](const StreamInfo& s) {
         return std::any_of(streams.begin(), streams.end(), [&](const StreamInfo& t) { return HoldsTrack(s, t); });
     };
-    if (isMix(changed)) {
-        if (!keep) return;  // what it holds is still there track by track
-        for (auto& s : streams)
-            if (HoldsTrack(changed, s)) s.keep = true;
-    }
-    // A mix is only right as long as everything in it is kept: without one program it goes too, and comes back with it.
+    if (isMix(changed) && !keep) return;  // what it holds is still there track by track
+    // A mix can't leave out one program: unticking that takes the mix away too, and it is back once all of it is ticked.
+    auto isWhole = [&](const StreamInfo& mix) {
+        return std::all_of(streams.begin(), streams.end(),
+                           [&](const StreamInfo& s) { return s.keep || !HoldsTrack(mix, s) || isMix(s); });
+    };
     for (auto& mix : streams)
-        if (HoldsTrack(mix, changed))
-            mix.keep = std::all_of(streams.begin(), streams.end(),
-                                   [&](const StreamInfo& s) { return s.keep || !HoldsTrack(mix, s) || isMix(s); });
+        if (HoldsTrack(mix, changed)) mix.keep = keep && (mix.keep || isWhole(mix));
 }
 
 std::vector<int> MediaInfo::EachSoundOnce(const std::vector<int>& indexes) const {

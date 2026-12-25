@@ -310,8 +310,8 @@ void App::IssueLoad(mpv_handle* h, const std::wstring& path, double start) {
             opts += (opts.empty() ? "" : ",") + std::string("bluray-device=%") + std::to_string(disc.size()) + "%" + disc;
         }
     }
-    mpvx::SetFlag(h, "pause", false);
     mpvx::Cmd(h, {"loadfile", p.c_str(), "replace", "-1", opts.c_str()});
+    mpvx::SetFlag(h, "pause", false);  // after loadfile: keep-open pauses the old file once more if it is at its end
 }
 
 void App::Open(const std::wstring& rawPath) {
@@ -588,7 +588,9 @@ void App::OnProperty(mpv_event_property* p) {
         if (idle_) bar_.hasFile = false;
     } else if (!strcmp(p->name, "eof-reached")) {
         // keep-open stops on the last frame; then the playlist / "after playback" decides what happens.
-        bool eof = flag();
+        // libmpv also reports the end while no track is selected at all: sound only, and its last tick is gone.
+        auto isSelected = [&](const char* track) { return mpvx::GetInt(mpv_, track, 0) != 0; };
+        bool eof = flag() && (isSelected("current-tracks/video/id") || isSelected("current-tracks/audio/id"));
         if (eof && !eofHandled_ && bar_.hasFile) {
             eofHandled_ = true;
             OnEndOfFile();

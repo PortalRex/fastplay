@@ -124,7 +124,9 @@ now 1.7 s).
 
 Layout as in FastCut: menu strip (File / Edit / Playback / View / Tools), video, side panel with **Segments** (cards with
 include checkbox, cut warnings, drag to reorder), **Tracks** (which streams to export; you hear what is ticked, so
-unticking one program's sound mutes it at once; rotation override, stream details, extract all) and **Files** (FastPlay's playlist: open, reorder, merge files, export all), the timeline
+unticking one program's sound mutes it at once, and any ready mix that it is in; with "Mix all audio tracks" off you hear
+the first ticked track; rotation override, stream details, extract all) and **Files** (FastPlay's playlist: open,
+reorder, merge files, export all), the timeline
 (ruler, thumbnail strip, waveform, keyframe marks, segment bars: drag to create, move, resize with Shift snapping to
 keyframes, wheel zoom, middle/Alt drag pan, timeline markers with their labels), the transport row (`[` start box, transport, time box, volume, end box
 `]`) and the export bar (tracks, loading progress, status, progress + cancel, Discord toggle and size limit, format,
@@ -149,7 +151,8 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
 - **Export formats**: video containers (MP4, MKV, MOV, WebM, TS, AVI), animations (GIF, animated WebP, APNG) and
   sound-only files (M4A, MKA, MP3, FLAC, WAV, OGG, Opus). Streams are copied whenever the container takes them; what
   it can't take is converted: H.264 into WebM becomes AV1 on an NVIDIA GPU (VP9 without one, and always VP9 with
-  Discord-ready, which Discord surely plays), AAC into MP3 becomes MP3, and so on. Sound-only files leave the picture
+  Discord-ready, which Discord surely plays), AAC into MP3 becomes MP3, and so on. MP3, FLAC and WAV hold a single
+  sound track, so several ticked ones are mixed into it. Sound-only files leave the picture
   out (cover art stays) and are cut exactly at the segment start. Animations are made from the picture alone at
   `anim_width` (480 px, 0 = the video's own) and `anim_fps` (15), both in the Export dialog; merged segments become
   one animation, GIF gets its own palette. WebP is usually about ten times smaller than GIF for gameplay. With
@@ -167,7 +170,7 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
   details, FFmpeg log (F12).
 - **Projects**: segments auto-save per file in `%APPDATA%\FastPlay\projects` (FastCut's file format and names). Segments
   that FastCut saved (`%APPDATA%\FastCut\projects`) still load; that folder is only read. Ctrl+S saves
-  `<name>-proj.llc` next to the file;
+  `<name>-proj.llc` next to the file, and opening the file loads whichever of the two is newer;
   load `.llc` (also by dropping it); import / export segments as CSV, YouTube chapters, CUE, SRT, MPlayer EDL,
   FFmpeg metadata, LosslessCut projects.
 - **Batch export** (Files tab): every file with the current segments, each file's saved segments, or a start/end trim.
@@ -306,8 +309,9 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
 - `FASTPLAY_TEST=1`: the window opens off every screen, muted, never activated, with its own instance and no
   writes to settings or history. `FASTPLAY_TEST=visible` is the same but on screen, for hand-driven UI tests. `FASTPLAY_TIMING=<file>` appends start-up milestones (ms since process creation).
   `FASTPLAY_MPV_OPTS="name=value;..."` passes extra mpv options. `--start=SECONDS`, `--bench-exit`.
-- `fastplay.exe <file> --edit` opens the file in Edit mode, paused at its start (for other programs, such as Monitor
-  Recorder's gallery).
+  `FASTPLAY_DATA=<folder>` gives a test copy a data folder of its own (settings, segments); only then it saves segments.
+- `fastplay.exe <file> --edit` opens the file in Edit mode, paused at its start or where you left off (for other
+  programs, such as Monitor Recorder's gallery).
 - `tools\fpctl.ps1 -ProcessId <pid> -Command "action <id>" | "seek <s>" | "hover <s>" | "open <path>" |
   "menu <id>" | "clip <out>" | "get <property>" | "state"` drives a running player over `WM_COPYDATA` (no simulated
   input; `get`/`state` write to the `FASTPLAY_TIMING` log). `-Shot <png> [-Class <window class>]` saves a PrintWindow
@@ -319,6 +323,8 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
   `FASTPLAY_EDIT_OUT` (else FastPlay's cache folder), confirmation dialogs are skipped and message boxes are logged.
 - `tools\media-test.ps1 -Files a.mov,b.mkv`: per file, first frame, libmpv's view against ffprobe (format, codecs,
   hwdec, length), a seek to the middle, Edit mode (probe + keyframes) and a 5 s keyframe-cut export into `-OutDir`.
+- `tools\segments-test.ps1`: a clip's segments survive two windows on it, changes after Ctrl+S, and stay deleted when all
+  of them are deleted.
 - `tools\ui-mouse-test.ps1 -File <long video>`: 19 click/drag checks (seekbar click and drag, play button, volume
   slider, click/wheel/double-click on the video, Edit-mode timeline seek, drag-create, move, both edges, undo/redo,
   selection, wheel zoom, segment cards). It drives a hidden test copy with mouse window messages only

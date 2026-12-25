@@ -45,7 +45,7 @@ std::vector<TrackInfo> GetTracks(mpv_handle* h) {
                     else if (!strcmp(key, "ff-index")) ti.stream = v.u.int64;
                 } else if (v.format == MPV_FORMAT_NODE_MAP && !strcmp(key, "metadata")) {
                     for (int j = 0; j < v.u.list->num; j++)
-                        if (!strcmp(v.u.list->keys[j], "handler_name") && v.u.list->values[j].format == MPV_FORMAT_STRING)
+                        if (!_stricmp(v.u.list->keys[j], "handler_name") && v.u.list->values[j].format == MPV_FORMAT_STRING)
                             handler = util::Wide(v.u.list->values[j].u.string);
                 } else if (v.format == MPV_FORMAT_FLAG) {
                     if (!strcmp(key, "selected")) ti.selected = v.u.flag != 0;
@@ -738,8 +738,9 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
             return TRUE;
         }
         if (cd->dwData != kCopyDataOpen && cd->dwData != kCopyDataEdit) break;
-        // Busy (a file open in a shown window): decline, and the sender opens its own window.
-        if (!s_.sameWindow && !inTray_ && !path_.empty()) return FALSE;
+        // Busy (a file open in a shown window) or closing: decline, and the sender opens its own window.
+        const bool isIdle = inTray_ || path_.empty();
+        if (quitting_ || (!s_.sameWindow && !isIdle)) return FALSE;
         std::wstring p((const wchar_t*)cd->lpData, cd->cbData / sizeof(wchar_t));
         while (!p.empty() && p.back() == 0) p.pop_back();
         if (inTray_) ShowFromTray();
@@ -752,7 +753,8 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
             if (nl > pos) files.push_back(p.substr(pos, nl - pos));
             pos = nl + 1;
         }
-        if (cd->dwData == kCopyDataEdit && !EditActive()) ToggleEditMode();  // first, because it opens files paused
+        // First, because Edit mode opens files paused: into it for --edit, and out of it if an idle window was left in it.
+        if (cd->dwData == kCopyDataEdit ? !EditActive() : isIdle && EditActive()) ToggleEditMode();
         if (!files.empty()) OpenFiles(files, false);
         return TRUE;
     }
@@ -991,8 +993,8 @@ void App::ApplyAudioMix() {
     std::string plan;
     if (mix) {
         for (const auto& t : play) plan += "[aid" + std::to_string(t.id) + "]";
-        plan += "amix=inputs=" + std::to_string(play.size()) + ":duration=first:normalize=0[ao]";
-    } else if (s_.mixAudioTracks && play.size() < all.size()) {
+        plan += "amix=inputs=" + std::to_string(play.size()) + ":duration=longest:normalize=0[ao]";
+    } else if ((s_.mixAudioTracks || kept.size() < all.size()) && play.size() < all.size()) {
         plan = play.empty() ? "no" : std::to_string(play[0].id);
     }
     if (plan == audioPlan_) return;
@@ -1000,9 +1002,11 @@ void App::ApplyAudioMix() {
     mpvx::SetStr(mpv_, "lavfi-complex", mix ? plan.c_str() : "");
     if (!mix) {
         // Without the graph no track is selected any more, and "auto" doesn't select one mid-file. mpv ignores a value
-        // that it was given before, even if the graph has taken over since, so it gets another one first.
+        // that it was given before, even if the graph has taken over since, so it gets another one first. "auto" is for a
+        // file without sound: libmpv goes on to it by itself in a folder or an archive.
+        const std::string first = all.empty() ? "auto" : std::to_string(all[0].id);
         mpvx::SetStr(mpv_, "aid", "no");
-        mpvx::SetStr(mpv_, "aid", (plan.empty() ? std::to_string(all[0].id) : plan).c_str());
+        mpvx::SetStr(mpv_, "aid", (plan.empty() ? first : plan).c_str());
     }
     audioPlan_ = plan;
     audioMixed_ = mix ? (int)play.size() : 0;
