@@ -10,6 +10,6 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 :have_vc
 if not exist build\edit-tests mkdir build\edit-tests
 cl /nologo /utf-8 /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
-  /Fobuild\edit-tests\ /Fdbuild\edit-tests\ tools\edit-tests\test_ui.cpp /Fe:build\edit-tests\test_ui.exe ^
-  /link user32.lib gdi32.lib || exit /b 1
+  /Fobuild\edit-tests\ /Fdbuild\edit-tests\ src\util.cpp tools\edit-tests\test_ui.cpp /Fe:build\edit-tests\test_ui.exe ^
+  /link user32.lib gdi32.lib shell32.lib advapi32.lib ole32.lib || exit /b 1
 build\edit-tests\test_ui.exe
