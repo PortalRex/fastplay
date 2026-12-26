@@ -1666,7 +1666,13 @@ std::pair<std::wstring, std::wstring> Editor::ReplaceSource(Exporter& ex, const 
         return MoveFileExW(edited.c_str(), kept.c_str(), 0) ? kept : edited;
     };
     p(-1, L"Checking the edited file...");
-    auto issues = ex.Verify(list, outs, ct);
+    std::vector<std::wstring> issues;
+    try {
+        issues = ex.Verify(list, outs, ct);
+    } catch (const Cancelled&) {
+        DeleteFileW(edited.c_str());
+        throw;
+    }
     if (!issues.empty()) {
         ShowIssues(issues);
         std::wstring kept = keepEdited();
