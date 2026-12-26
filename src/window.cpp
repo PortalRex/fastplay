@@ -229,6 +229,7 @@ void App::CreateWindows(bool startHidden) {
 }
 
 void App::Layout() {
+    if (!barWnd_) return;  // without a title bar, a window gets its first WM_SIZE while it is still being created
     RECT rc;
     GetClientRect(hwnd_, &rc);
     if (EditActive()) {
