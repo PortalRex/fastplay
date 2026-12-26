@@ -1691,7 +1691,7 @@ std::pair<std::wstring, std::wstring> Editor::ReplaceSource(Exporter& ex, const 
     });
     if (ready.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
         std::wstring kept = keepEdited();
-        return {L"Not overwritten (FastPlay didn't close the file). The edited version is " + util::FileName(kept), kept};
+        return {L"Not overwritten (the file wasn't closed in time). The edited version is " + util::FileName(kept), kept};
     }
     std::vector<Marker> moved = ready.get();
     std::wstring err = SwapInEdited(src, edited);

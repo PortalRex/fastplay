@@ -20,7 +20,7 @@ enum : UINT {
     WM_APP_TRAY,               // tray icon callback
     WM_APP_DISABLE_CHILD,      // mpv created its video window: make it mouse-transparent
     WM_APP_CLIP_DONE,          // lossless clip export finished (wParam = ok, lParam = std::wstring* message)
-    WM_APP_RECYCLED,           // a file went to the Recycle Bin (wParam = ok, lParam = std::wstring* name)
+    WM_APP_RECYCLED,           // a file was deleted, or not (lParam = std::wstring* what to say)
     WM_APP_DCLIP_PROGRESS,     // Discord clip progress (lParam = std::wstring* text)
     WM_APP_DCLIP_DONE,         // Discord clip finished (lParam = DiscordClipResult*)
     WM_APP_AVSYNC_PROGRESS,    // Fix delay measurement progress (wParam = percent)
@@ -252,6 +252,7 @@ private:
     std::wstring hoverLabel_;           // marker label shown in the hover preview
     double startOverride_ = -1;          // --start=SECONDS
     bool startInEdit_ = false;           // --edit
+    HWND over_ = nullptr;                // --over=WINDOW: this one covers that window, which may be another program's
     double pendingStart_ = 0;
     HANDLE instanceMutex_ = nullptr;
 

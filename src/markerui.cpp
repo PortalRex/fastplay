@@ -96,7 +96,7 @@ void App::DeleteMarker(int i) {
 void App::ClearMarkers() {
     if (markers_.Empty()) return;
     std::wstring q = L"Delete all " + std::to_wstring(markers_.Count()) + L" markers of this file?";
-    if (!util::TestMode() && MessageBoxW(hwnd_, q.c_str(), L"FastPlay", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+    if (!util::TestMode() && MessageBoxW(hwnd_, q.c_str(), util::kProgram, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
         return;
     markers_.RemoveAll();
     MarkersChanged();

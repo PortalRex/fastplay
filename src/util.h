@@ -9,6 +9,17 @@
 
 namespace util {
 
+// Another program can have FastPlay built in as its own player and editor. It is compiled with its name as
+// FASTPLAY_PART_OF then, for example L"My Recorder". Such a copy goes by that name. With a FastPlay on the same PC it
+// shares what belongs to a video, such as segments and markers, but not settings, history, windows and file types.
+#ifdef FASTPLAY_PART_OF
+inline constexpr bool kIsPart = true;
+inline constexpr wchar_t kProgram[] = FASTPLAY_PART_OF;
+#else
+inline constexpr bool kIsPart = false;
+inline constexpr wchar_t kProgram[] = L"FastPlay";
+#endif
+
 std::string Utf8(const std::wstring& w);
 std::wstring Wide(const char* s);
 inline std::wstring Wide(const std::string& s) { return Wide(s.c_str()); }
@@ -16,6 +27,7 @@ inline std::wstring Wide(const std::string& s) { return Wide(s.c_str()); }
 std::wstring ExeDir();
 // Folder for settings and caches: next to the exe when fastplay.ini exists there (portable), else %APPDATA%\FastPlay.
 const std::wstring& DataDir();
+const std::wstring& OwnDir();  // for settings and history: the same, or for a part of another program a folder in there
 std::wstring LocalCacheDir();  // %LOCALAPPDATA%\FastPlay (shader cache)
 std::wstring FullPath(const std::wstring& p);
 std::wstring FileName(const std::wstring& p);

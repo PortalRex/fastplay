@@ -762,7 +762,7 @@ void App::ShowHelp() {
     for (int i = 0; i < n; i++)
         if (keys_.AllShortcuts(acts[i].act).empty()) t += std::wstring(L"  ") + acts[i].label + L"   [" + acts[i].id + L"]\n";
     t += L"\nClick the video: play/pause. Drag it: move the window. Right-click: menu.\n";
-    ShowTextBox(hwnd_, L"FastPlay shortcuts", t);
+    ShowTextBox(hwnd_, L"Shortcuts", t);
 }
 
 void App::OpenUrlDialog() {
@@ -790,12 +790,17 @@ void App::RecycleCurrent() {
     if (path_.empty() || path_.find(L"://") != std::wstring::npos) return;
     std::wstring victim = path_;
     mpvx::SetFlag(mpv_, "pause", true);
-    std::wstring msg = L"Move file to the Recycle Bin?\n\n" + victim;
+    // Only fixed drives have a Recycle Bin. On others Windows deletes the file for good, without a word of its own.
+    wchar_t drive[MAX_PATH] = L"";
+    GetVolumePathNameW(victim.c_str(), drive, MAX_PATH);
+    const bool hasBin = GetDriveTypeW(drive) == DRIVE_FIXED;
+    std::wstring msg = hasBin ? L"Move file to the Recycle Bin?" : L"This drive has no Recycle Bin. Delete the file for good?";
+    msg += L"\n\n" + victim;
     if (util::TestMode()) {  // test copies never delete anything and never show dialogs
-        util::TimingLog(("recycle: would ask: " + util::Utf8(victim)).c_str());
+        util::TimingLog(("recycle: would ask: " + util::Utf8(msg)).c_str());
         return;
     }
-    if (MessageBoxW(hwnd_, msg.c_str(), L"FastPlay", MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+    if (MessageBoxW(hwnd_, msg.c_str(), util::kProgram, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
     int idx = plPos_;
     if (idx >= 0 && idx < (int)plist_.size() && plist_.size() > 1) {
         PlaylistRemove(idx);
@@ -806,7 +811,7 @@ void App::RecycleCurrent() {
         if (path_ == victim) CloseFile();
     }
     HWND hwnd = hwnd_;
-    std::thread([hwnd, victim] {
+    std::thread([hwnd, victim, hasBin] {
         // libmpv, the thumbnailer and the header reader let go of the file within moments of the switch.
         std::wstring from = victim + L'\0';  // double-NUL terminated list
         bool ok = false;
@@ -819,8 +824,10 @@ void App::RecycleCurrent() {
                  GetFileAttributesW(victim.c_str()) == INVALID_FILE_ATTRIBUTES;
             if (!ok) Sleep(200);
         }
-        auto* name = new std::wstring(util::FileName(victim));
-        if (!PostMessageW(hwnd, WM_APP_RECYCLED, ok, (LPARAM)name)) delete name;
+        const wchar_t* what = hasBin ? (ok ? L"Moved to the Recycle Bin: " : L"Could not move to the Recycle Bin: ")
+                                     : (ok ? L"Deleted: " : L"Could not delete: ");
+        auto* text = new std::wstring(what + util::FileName(victim));
+        if (!PostMessageW(hwnd, WM_APP_RECYCLED, 0, (LPARAM)text)) delete text;
     }).detach();
 }
 
@@ -993,9 +1000,11 @@ void App::BuildExtraMenus(HMENU m, HMENU play, HMENU video, HMENU audio, HMENU s
     HMENU tools = CreatePopupMenu();
     item(tools, Act::SaveClip, false, f && bar_.abA >= 0 && bar_.abB > bar_.abA);
     item(tools, Act::DiscordClip, false, f && bar_.abA >= 0 && bar_.abB > bar_.abA);
-    AppendMenuW(tools, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(tools, MF_STRING, kCmdAssocOn, L"Register as video player (Open with / Default apps)...");
-    AppendMenuW(tools, MF_STRING, kCmdAssocOff, L"Remove file type registration");
+    if (!util::kIsPart) {
+        AppendMenuW(tools, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(tools, MF_STRING, kCmdAssocOn, L"Register as video player (Open with / Default apps)...");
+        AppendMenuW(tools, MF_STRING, kCmdAssocOff, L"Remove file type registration");
+    }
     AppendMenuW(m, MF_POPUP, (UINT_PTR)tools, L"Tools");
     HMENU help = CreatePopupMenu();
     item(help, Act::Help);

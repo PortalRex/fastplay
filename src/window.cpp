@@ -2,6 +2,7 @@
 #include "app.h"
 #include "controls.h"
 #include "dialogs.h"
+#include "edit/eddialogs.h"
 #include "edit/editor.h"
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -166,10 +167,12 @@ void App::CreateWindows(bool startHidden) {
     captionOn_ = s_.showCaption;
     controlsOn_ = s_.showControls;
 
-    // Initial size: last windowed size, or 960x540 video area; centred on the monitor under the cursor.
+    // Initial size: last windowed size, or 960x540 video area; centred on the monitor under the cursor. With --over the
+    // place and the size of that window. If it is maximised, so is this one, on the same monitor.
     POINT cur;
     GetCursorPos(&cur);
-    HMONITOR mon = MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR mon = over_ ? MonitorFromWindow(over_, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY);
+    const bool maximized = over_ && IsZoomed(over_);
     UINT mdx = 96, mdy = 96;
     using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
     if (HMODULE sh = LoadLibraryW(L"shcore.dll")) {
@@ -186,6 +189,13 @@ void App::CreateWindows(bool startHidden) {
     int w = r.right - r.left, h = r.bottom - r.top;
     const RECT& wa = mi.rcWork;
     int x = wa.left + (wa.right - wa.left - w) / 2, y = wa.top + (wa.bottom - wa.top - h) / 2;
+    RECT place;
+    if (over_ && !maximized && GetWindowRect(over_, &place)) {
+        x = place.left;
+        y = place.top;
+        w = place.right - place.left;
+        h = place.bottom - place.top;
+    }
     // A second window steps down and right from any FastPlay window already there instead of covering it exactly.
     for (int step = MulDiv(32, dpi_, 96), tries = 0; tries < 10; tries++) {
         bool taken = false;
@@ -199,7 +209,7 @@ void App::CreateWindows(bool startHidden) {
         x += step;
         y += step;
     }
-    if (util::TestOffScreen()) {
+    if (util::TestOffScreen() && !over_) {
         // Benchmarks/tests: off every screen, never activated.
         x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 200;
         y = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -207,8 +217,12 @@ void App::CreateWindows(bool startHidden) {
     DWORD ex = WS_EX_ACCEPTFILES | (onTop_ ? WS_EX_TOPMOST : 0);
     // Windows activates the next window when the foreground one closes: never let that be a test copy.
     if (util::TestOffScreen()) ex |= WS_EX_NOACTIVATE;
-    hwnd_ = CreateWindowExW(ex, wc.lpszClassName, L"FastPlay", style, x, y, w, h, nullptr, nullptr, inst_, this);
+    hwnd_ = CreateWindowExW(ex, wc.lpszClassName, util::kProgram, style, x, y, w, h, nullptr, nullptr, inst_, this);
     dpi_ = (int)GetDpiForWindow(hwnd_);
+    if (util::kIsPart && edit::dialogs::WindowsIsDark()) {  // like the program it belongs to; on its own only Edit mode is dark
+        edit::EnableDarkMenus();
+        edit::DarkTitleBar(hwnd_, true);
+    }
     video_ = CreateWindowExW(0, vc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0,
                              10, 10, hwnd_, nullptr, inst_, this);
     barWnd_ = new ControlBar();
@@ -221,7 +235,7 @@ void App::CreateWindows(bool startHidden) {
         inTray_ = true;
         AddTray();
     } else {
-        ShowWindow(hwnd_, util::TestMode() ? SW_SHOWNOACTIVATE : SW_SHOW);
+        ShowWindow(hwnd_, util::TestMode() ? SW_SHOWNOACTIVATE : maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
         UpdateWindow(hwnd_);
     }
     SetTimer(hwnd_, kTimerUi, 100, nullptr);
@@ -535,8 +549,8 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
         OnDiscordClipDone((DiscordClipResult*)l);
         return 0;
     case WM_APP_RECYCLED: {
-        std::unique_ptr<std::wstring> name((std::wstring*)l);
-        mpvx::ShowText(mpv_, (w ? L"Moved to the Recycle Bin: " : L"Could not move to the Recycle Bin: ") + *name, 3000);
+        std::unique_ptr<std::wstring> text((std::wstring*)l);
+        mpvx::ShowText(mpv_, *text, 3000);
         return 0;
     }
     case WM_COMMAND:
@@ -618,7 +632,7 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_SIZE:
         Layout();
-        if (!fullscreen_ && !IsZoomed(hwnd_) && !IsIconic(hwnd_)) {
+        if (!fullscreen_ && !IsZoomed(hwnd_) && !IsIconic(hwnd_) && !over_) {  // a borrowed size is not remembered
             RECT rc;
             GetClientRect(hwnd_, &rc);
             s_.winW = rc.right;
@@ -769,7 +783,7 @@ LRESULT App::OnMain(UINT m, WPARAM w, LPARAM l) {
     case WM_CLOSE:
         if (editor_ && !editor_->ConfirmQuit()) return 0;
         // Only one window stays warm in the tray; with another FastPlay window still around, this one quits.
-        if (s_.tray && !quitting_ && (!util::TestMode() || !util::InstanceSuffix().empty()) && !OtherWindowRunning())
+        if (s_.tray && !util::kIsPart && !quitting_ && (!util::TestMode() || !util::InstanceSuffix().empty()) && !OtherWindowRunning())
             HideToTray();
         else Quit();
         return 0;
@@ -1251,7 +1265,7 @@ void App::DoAction(Act a) {
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExW(iniPath_.c_str(), GetFileExInfoStandard, &fa)) iniTime_ = fa.ftLastWriteTime;
         ShellExecuteW(hwnd_, L"open", L"notepad.exe", (L"\"" + iniPath_ + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
-        mpvx::ShowText(mpv_, L"Settings open in Notepad; they apply when you come back to FastPlay", 3000);
+        mpvx::ShowText(mpv_, L"Settings open in Notepad; they apply when you come back to this window", 3000);
         break;
     }
     case Act::Menu: {

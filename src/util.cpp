@@ -57,6 +57,18 @@ const std::wstring& DataDir() {
     return dir;
 }
 
+const std::wstring& OwnDir() {
+    static const std::wstring dir = [] {
+        if (!kIsPart) return DataDir();
+        const std::wstring own = DataDir() + L"\\" + kProgram;
+        // It begins with the settings of the FastPlay on this PC, if there is one.
+        if ((!TestMode() || HasTestData()) && CreateDirectoryW(own.c_str(), nullptr))
+            CopyFileW((DataDir() + L"\\fastplay.ini").c_str(), (own + L"\\fastplay.ini").c_str(), TRUE);
+        return own;
+    }();
+    return dir;
+}
+
 std::wstring LocalCacheDir() {
     std::wstring d = EnvDir(L"LOCALAPPDATA") + L"\\FastPlay";
     CreateDirectoryW(d.c_str(), nullptr);
@@ -176,7 +188,7 @@ const std::wstring& InstanceSuffix() {
     return s;
 }
 
-std::wstring MainClassName() { return L"FastPlay.Main" + InstanceSuffix(); }
+std::wstring MainClassName() { return std::wstring(kProgram) + L".Main" + InstanceSuffix(); }
 
 bool IsOnSpinningDisk(const std::wstring& path) {
     wchar_t vol[MAX_PATH];

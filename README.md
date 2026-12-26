@@ -293,6 +293,13 @@ Needs Visual Studio 2019 or newer (C++ workload) and the Windows 10/11 SDK.
    `libmpv-2.dll`).
 2. Run `build.cmd`. Output: `dist\fastplay.exe` + `dist\libmpv-2.dll` (hard link), and `tools\bench\fpbench.exe`.
 
+**As a part of another program:** compiled with `FASTPLAY_PART_OF` defined as that program's name (a wide string such as
+`L"My Recorder"`), FastPlay goes by that name in titles, messages and the volume mixer, and the program brings its own icon
+as resource 1. Such a copy shares what belongs to a video, such as segments and markers, with a FastPlay on the same PC. Its
+settings and history are its own, in a folder with that name in `%APPDATA%\FastPlay`; they begin as a copy of FastPlay's
+settings. Neither hands files to the other, and such a copy never stays in the tray and doesn't register file types. Monitor
+Recorder is built like this: its `player` folder has this repository as a submodule and compiles it with its own CMake file.
+
 Source map: `app.cpp` start-up, libmpv set-up, loading, events · `window.cpp` window, input, actions, menus,
 fullscreen, tray · `controls.cpp` owner-drawn control bar and thumbnail popup · `mp4index.cpp` MP4 header index
 (ported from FastCut's `Mp4Index.cs`, extended for fragmented MP4) · `mkvindex.cpp` Matroska/WebM Cues index ·
@@ -307,12 +314,14 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
 
 ## Testing and scripting
 
-- `FASTPLAY_TEST=1`: the window opens off every screen, muted, never activated, with its own instance and no
-  writes to settings or history. `FASTPLAY_TEST=visible` is the same but on screen, for hand-driven UI tests. `FASTPLAY_TIMING=<file>` appends start-up milestones (ms since process creation).
+- `FASTPLAY_TEST=1`: the window opens off every screen (with `--over`: over that window), muted, never activated, with its
+  own instance and no writes to settings or history. `FASTPLAY_TEST=visible` is the same but on screen, for hand-driven UI
+  tests. `FASTPLAY_TIMING=<file>` appends start-up milestones (ms since process creation).
   `FASTPLAY_MPV_OPTS="name=value;..."` passes extra mpv options. `--start=SECONDS`, `--bench-exit`.
   `FASTPLAY_DATA=<folder>` gives a test copy a data folder of its own (settings, segments); only then it saves segments.
-- `fastplay.exe <file> --edit` opens the file in Edit mode, paused at its start or where you left off (for other
-  programs, such as Monitor Recorder's gallery).
+- `fastplay.exe <file> --edit` opens the file in Edit mode, paused at its start or where you left off. `--over=<window
+  handle>` (a decimal number) puts the window exactly over that one, also when that is maximised; the size of the video
+  doesn't matter then, and the window's own size is not remembered. Edit mode still makes a small window larger.
 - `tools\fpctl.ps1 -ProcessId <pid> -Command "action <id>" | "seek <s>" | "hover <s>" | "open <path>" |
   "menu <id>" | "clip <out>" | "get <property>" | "state"` drives a running player over `WM_COPYDATA` (no simulated
   input; `get`/`state` write to the `FASTPLAY_TIMING` log). `-Shot <png> [-Class <window class>]` saves a PrintWindow

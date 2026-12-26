@@ -951,7 +951,7 @@ void Editor::Leave() {
                          viewRect_.bottom - viewRect_.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     restoreViewPlacement_ = false;
-    DarkTitleBar(app_->hwnd_, false);
+    DarkTitleBar(app_->hwnd_, util::kIsPart && dialogs::WindowsIsDark());
     app_->Layout();
     app_->UpdateTitle();
     app_->ApplyAudioMix();  // View mode plays the unticked tracks too
@@ -1501,7 +1501,7 @@ bool Editor::OnAppMessage(UINT m, WPARAM w, LPARAM l) {
 
 bool Editor::ConfirmQuit() {
     if (!jobRunning_) return true;
-    return Box(L"A job is still running. Cancel it and quit?", L"FastPlay", MB_YESNO | MB_ICONQUESTION) == IDYES;
+    return Box(L"A job is still running. Cancel it and quit?", util::kProgram, MB_YESNO | MB_ICONQUESTION) == IDYES;
 }
 
 void Editor::Shutdown() {

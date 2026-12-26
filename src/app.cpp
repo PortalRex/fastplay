@@ -36,12 +36,14 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
         else if (a == L"--edit") startInEdit_ = true;
         else if (a == L"--bench-exit") benchExit_ = true;
         else if (a.rfind(L"--start=", 0) == 0) startOverride_ = _wtof(a.c_str() + 8);
+        else if (a.rfind(L"--over=", 0) == 0) over_ = (HWND)(INT_PTR)_wtoi64(a.c_str() + 7);
         else if (!a.empty() && a[0] != L'-') files.push_back(a.find(L"://") != std::wstring::npos ? a : util::FullPath(a));
     }
+    if (!IsWindow(over_) || IsIconic(over_)) over_ = nullptr;  // closed meanwhile, or nowhere on the screen
     files = mediatypes::ExpandPlaylists(files);  // an M3U / PLS / ASX / MPC-HC playlist plays as its entries
     std::wstring file = files.empty() ? L"" : files[0];
 
-    iniPath_ = util::DataDir() + L"\\fastplay.ini";
+    iniPath_ = util::OwnDir() + L"\\fastplay.ini";
     ini_.Load(iniPath_);
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (GetFileAttributesExW(iniPath_.c_str(), GetFileExInfoStandard, &fa)) iniTime_ = fa.ftLastWriteTime;
@@ -54,7 +56,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
 
     // Single instance: hand the file to the running player and leave. Test runs always get their own instance.
     if (s_.singleInstance && (!util::TestMode() || !util::InstanceSuffix().empty())) {
-        std::wstring mutexName = L"Local\\FastPlay.SingleInstance" + util::InstanceSuffix();
+        std::wstring mutexName = L"Local\\" + std::wstring(util::kProgram) + L".SingleInstance" + util::InstanceSuffix();
         instanceMutex_ = CreateMutexW(nullptr, FALSE, mutexName.c_str());
         bool another = GetLastError() == ERROR_ALREADY_EXISTS;
         std::wstring all;  // several files go over as one newline-separated message (the receiver makes a playlist)
@@ -63,7 +65,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
     }
     util::TimingLog("start");
 
-    if (!util::TestMode()) resume_.Load(util::DataDir() + L"\\history.txt");
+    if (!util::TestMode()) resume_.Load(util::OwnDir() + L"\\history.txt");
     hwndReady_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (files.size() > 1) {
         plist_ = files;
@@ -76,6 +78,7 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
     }
     // Window first (~8 ms), then libmpv loads and initialises on its own thread. Loading the 120 MB DLL in parallel
     // with window creation measured slower for the window (loader-lock contention) and no faster for the first frame.
+    const DWORD opened = GetTickCount();
     CreateWindows(startInTray);
     util::TimingLog("window shown");
     if (startInEdit_) ToggleEditMode();
@@ -85,6 +88,8 @@ int App::Run(HINSTANCE inst, const std::vector<std::wstring>& args) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        // With --over, the second click of a double click that opened the video lands in this window: not a wish to pause.
+        if (over_ && msg.message == WM_LBUTTONDOWN && msg.time - opened < GetDoubleClickTime()) continue;
         if (PreTranslateKey(msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -141,7 +146,7 @@ void App::SetMpvOptions(mpv_handle* h) {
         wchar_t up[MAX_PATH];
         if (GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH)) shotDir = std::wstring(up) + L"\\Pictures\\FastPlay";
     }
-    std::string shot8 = util::Utf8(shotDir), fmt8 = util::Utf8(s_.screenshotFormat);
+    std::string shot8 = util::Utf8(shotDir), fmt8 = util::Utf8(s_.screenshotFormat), name8 = util::Utf8(util::kProgram);
     const char* opts[][2] = {
         // No config files, scripts, OSC, youtube-dl or built-in key bindings: we are the UI.
         {"config", "no"}, {"load-scripts", "no"}, {"osc", "no"}, {"ytdl", "no"}, {"terminal", "no"},
@@ -162,7 +167,7 @@ void App::SetMpvOptions(mpv_handle* h) {
         {"demuxer-lavf-o", "use_mfra_for=pts"},
         {"audio-file-auto", "no"}, {"cover-art-auto", "no"}, {"sub-auto", "exact"},
         {"volume", vol.c_str()}, {"volume-max", volMax.c_str()}, {"loop-file", s_.afterPlayback == 2 ? "inf" : "no"}, {"mute", (s_.mute || util::TestMode()) ? "yes" : "no"},
-        {"audio-pitch-correction", "yes"}, {"audio-client-name", "FastPlay"},
+        {"audio-pitch-correction", "yes"}, {"audio-client-name", name8.c_str()},
         {"osd-on-seek", "msg"}, {"osd-duration", "1200"}, {"osd-font-size", "30"}, {"osd-border-size", "2"},
         {"screenshot-directory", shot8.c_str()}, {"screenshot-format", fmt8.c_str()},
         {"screenshot-template", "%F-%wH.%wM.%wS.%wT"},
@@ -233,7 +238,8 @@ void App::InitThread() {
 void App::OnMpvReady(bool ok) {
     if (initThread_.joinable()) initThread_.join();
     if (!ok) {
-        MessageBoxW(hwnd_, L"Could not load libmpv-2.dll (it must sit next to fastplay.exe).", L"FastPlay", MB_ICONERROR);
+        const std::wstring problem = L"Could not load libmpv-2.dll (it must be in " + util::ExeDir() + L").";
+        MessageBoxW(hwnd_, problem.c_str(), util::kProgram, MB_ICONERROR);
         return;
     }
     DrainEvents();
@@ -263,7 +269,7 @@ double App::PrepareOpen(const std::wstring& path) {
     loadSerial_++;
     firstFrameLogged_ = false;
     exactSeekAfterOpen_ = switchedAt_ = -1;
-    fitPending_ = true;
+    fitPending_ = !over_;
     indexReady_ = false;
     index_ = MediaIndex{};
     UpdateDurationObserver();
@@ -623,7 +629,7 @@ void App::UpdateDurationObserver() {
 }
 
 void App::UpdateTitle() {
-    std::wstring app = EditActive() ? L"FastPlay (Edit)" : L"FastPlay";
+    std::wstring app = std::wstring(util::kProgram) + (EditActive() ? L" (Edit)" : L"");
     std::wstring t = path_.empty() ? app : util::FileName(path_) + L" - " + app;
     SetWindowTextW(hwnd_, t.c_str());
 }

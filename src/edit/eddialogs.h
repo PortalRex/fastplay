@@ -35,6 +35,9 @@ bool Prompt2(HWND owner, const wchar_t* title, const wchar_t* label1, std::wstri
 void TextViewer(HWND owner, const wchar_t* title, const std::wstring& text,
                 std::function<std::wstring()> liveSource = {});
 
+// Windows' setting for programs. False with high contrast.
+bool WindowsIsDark();
+
 // Folder picker (IFileDialog, FOS_PICKFOLDERS). Empty on cancel.
 std::wstring PickFolder(HWND owner, const std::wstring& initial);
 

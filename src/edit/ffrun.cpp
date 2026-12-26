@@ -148,9 +148,10 @@ public:
         for (const auto& a : args) AppendArg(cmd, a);
         bool resolved = exe.find_first_of(L"\\/") != std::wstring::npos;
         PROCESS_INFORMATION pi = {};
-        BOOL ok = CreateProcessW(resolved ? exe.c_str() : nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                                 CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                                 &si.StartupInfo, &pi);
+        DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+        if (util::kIsPart) flags |= BELOW_NORMAL_PRIORITY_CLASS;  // the program it belongs to goes first
+        BOOL ok = CreateProcessW(resolved ? exe.c_str() : nullptr, cmd.data(), nullptr, nullptr, TRUE, flags, nullptr,
+                                 nullptr, &si.StartupInfo, &pi);
         DWORD e = GetLastError();
         DeleteProcThreadAttributeList(attrs);
         CloseHandle(outW);
@@ -277,9 +278,9 @@ Log& TheLog() {
 void SetFfmpegPath(const std::wstring& ffmpegExe) { g_ffmpegOverride = ffmpegExe; }
 
 std::wstring MissingToolsMessage() {
-    return L"ffmpeg.exe and ffprobe.exe weren't found. Edit mode and clip saving need them: put both next to "
-           L"fastplay.exe (" + util::ExeDir() + L"), add their folder to PATH, or set ffmpeg_path in fastplay.ini. "
-           L"The FastPlay release zip includes them.";
+    return L"ffmpeg.exe and ffprobe.exe weren't found. Edit mode and clip saving need them: put both into " +
+           util::ExeDir() + L", add their folder to PATH, or set ffmpeg_path in " + util::OwnDir() +
+           L"\\fastplay.ini. The FastPlay release zip includes them.";
 }
 
 const std::wstring& Ffmpeg() {

@@ -381,13 +381,7 @@ const UxTheme& Ux() {
 
 bool UseDark() {
     if (detail::g_themeOverride >= 0) return detail::g_themeOverride == 1 && Ux().Ok();
-    HIGHCONTRASTW hc = {sizeof hc};
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) return false;
-    DWORD v = 1, n = sizeof v;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS)
-        return false;
-    return v == 0 && Ux().Ok();
+    return WindowsIsDark() && Ux().Ok();
 }
 
 constexpr COLORREF kDarkBg = RGB(32, 32, 32), kDarkField = RGB(43, 43, 43), kDarkText = RGB(230, 230, 230),
@@ -1304,6 +1298,15 @@ void TextViewer(HWND owner, const wchar_t* title, const std::wstring& text, std:
     dlg.text = text;
     dlg.live = std::move(liveSource);
     RunModal(owner, ViewerDlg::Layout(title), dlg);
+}
+
+bool WindowsIsDark() {
+    HIGHCONTRASTW hc = {sizeof hc};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON)) return false;
+    DWORD v = 1, n = sizeof v;
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS &&
+           v == 0;
 }
 
 std::wstring PickFolder(HWND owner, const std::wstring& initial) {
