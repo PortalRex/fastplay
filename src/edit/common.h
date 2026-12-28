@@ -75,6 +75,11 @@ struct MediaInfo {
 // programs" (without the microphone). Whether the first of these two tracks holds the second, by their names.
 bool HoldsTrack(const std::wstring& mix, const std::wstring& track);
 
+// Whether the second track is left out when both are played or added up, because the first has its sound already. That
+// is what a mix holds, and the "Second microphone": the same voice again, for example with the noise around it. No mix
+// holds that one. It is heard once "Microphone" is unticked.
+bool CoversTrack(const std::wstring& track, const std::wstring& other);
+
 // What a file calls a track. MP4 files have no titles, only a handler name, and that often says nothing
 // ("SoundHandler"): then this is empty.
 std::wstring TrackTitle(const std::wstring& title, const std::wstring& handler);

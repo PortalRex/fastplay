@@ -1008,7 +1008,7 @@ void App::ApplyAudioMix() {
         if (t.external || !EditActive() || editor_->Keeps((int)t.stream)) kept.push_back(t);
     }
     std::copy_if(kept.begin(), kept.end(), std::back_inserter(play), [&](const TrackInfo& t) {
-        return std::none_of(kept.begin(), kept.end(), [&](const TrackInfo& mix) { return edit::HoldsTrack(mix.title, t.title); });
+        return std::none_of(kept.begin(), kept.end(), [&](const TrackInfo& other) { return edit::CoversTrack(other.title, t.title); });
     });
     const bool mix = s_.mixAudioTracks && play.size() >= 2;
     std::string plan;

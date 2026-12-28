@@ -81,7 +81,8 @@ the pre-warm itself takes as long as the device libmpv would have created.
   chosen in mpv's `on_preloaded` hook, before anything is decoded: chosen later, playback went on at the next keyframe,
   half a second into ShadowPlay's recordings and four into other ones. Monitor Recorder's clips already hold mixes as
   tracks of their own ("Everything", "All programs"). Those are played and exported as they are instead of being added
-  to the tracks in them.
+  to the tracks in them. Their "Second microphone" is the same voice again (the raw one next to NVIDIA Broadcast's, for
+  example), so it is only heard, and only mixed in, once "Microphone" is unticked.
 - **Fix delay** (Audio menu): for recordings whose sound comes seconds late (capture cards), drifting over time.
   FastPlay reads the whole file in the background (idle CPU, very low disk priority; about 5 s per minute of 1440p60
   on a hard disk), matches moments where the picture changes with moments where the sound changes, and finds the

@@ -110,9 +110,15 @@ double MediaInfo::MediaDuration() const {
 
 // ---------------------------------------------------------------- audio tracks that hold other ones
 
+static const wchar_t kSecondVoice[] = L"Second microphone";
+
 bool HoldsTrack(const std::wstring& mix, const std::wstring& track) {
-    if (mix == track) return false;
+    if (mix == track || track == kSecondVoice) return false;
     return mix == L"Everything" || (mix == L"All programs" && track != L"Everything" && track != L"Microphone");
+}
+
+bool CoversTrack(const std::wstring& track, const std::wstring& other) {
+    return HoldsTrack(track, other) || (other == kSecondVoice && (track == L"Everything" || track == L"Microphone"));
 }
 
 static bool HoldsTrack(const StreamInfo& mix, const StreamInfo& track) {
@@ -145,10 +151,12 @@ void MediaInfo::Keep(size_t stream, bool keep) {
 
 std::vector<int> MediaInfo::EachSoundOnce(const std::vector<int>& indexes) const {
     auto isListed = [&](const StreamInfo& s) { return std::count(indexes.begin(), indexes.end(), s.index) > 0; };
+    auto isHeardIn = [&](const StreamInfo& other, const StreamInfo& s) {
+        return isListed(other) && other.type == "audio" && s.type == "audio" && CoversTrack(other.title, s.title);
+    };
     std::vector<int> r;
     for (const auto& s : streams)
-        if (isListed(s) && std::none_of(streams.begin(), streams.end(),
-                                        [&](const StreamInfo& mix) { return isListed(mix) && HoldsTrack(mix, s); }))
+        if (isListed(s) && std::none_of(streams.begin(), streams.end(), [&](const StreamInfo& other) { return isHeardIn(other, s); }))
             r.push_back(s.index);
     return r;
 }
