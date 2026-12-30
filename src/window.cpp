@@ -1587,6 +1587,12 @@ void App::Quit() {
     if (initThread_.joinable()) initThread_.join();
     MSG ready;  // libmpv may have finished starting after we decided to quit
     if (!mpv_ && PeekMessageW(&ready, hwnd_, WM_APP_MPV_READY, WM_APP_MPV_READY, PM_REMOVE)) mpv_ = (mpv_handle*)ready.lParam;
+    // Before libmpv goes: it ends COM on this thread although it started it on another one (its list of sound devices), and
+    // Windows then unloads the code behind this object.
+    if (taskbar_) {
+        taskbar_->Release();
+        taskbar_ = nullptr;
+    }
     if (mpv_) {
         g_mpv.mpv_set_wakeup_callback(mpv_, nullptr, nullptr);
         g_mpv.mpv_terminate_destroy(mpv_);
@@ -1608,10 +1614,6 @@ void App::Quit() {
     while (PeekMessageW(&done, hwnd_, WM_APP_DCLIP_PROGRESS, WM_APP_DCLIP_DONE, PM_REMOVE)) {
         if (done.message == WM_APP_DCLIP_DONE) OnDiscordClipDone((DiscordClipResult*)done.lParam);
         else delete (std::wstring*)done.lParam;
-    }
-    if (taskbar_) {
-        taskbar_->Release();
-        taskbar_ = nullptr;
     }
     for (auto& ic : tbIcons_)
         if (ic) DestroyIcon(ic), ic = nullptr;
