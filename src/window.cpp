@@ -995,32 +995,54 @@ void App::HoverSeek(double t, POINT anchor, const std::wstring& label) {
     thumbWnd_->Show(th, t, anchor, dpi_, label);
 }
 
+// mpv's audio graph for these tracks (its numbers for them) at their volumes.
+static std::string MixGraph(const std::vector<std::pair<int64_t, double>>& tracks) {
+    std::string volumes, inputs;
+    bool isLouder = false;
+    for (const auto& [id, volume] : tracks) {
+        std::string input = "[aid" + std::to_string(id) + "]";
+        const std::string filter = util::Utf8(edit::VolumeFilter(volume));
+        if (!filter.empty()) {
+            const std::string output = "[v" + std::to_string(id) + "]";
+            volumes += input + filter + output + ";";
+            input = output;
+        }
+        inputs += input;
+        isLouder |= volume > 1;
+    }
+    return volumes + inputs + "amix=inputs=" + std::to_string(tracks.size()) + ":duration=longest:normalize=0" +
+           (isLouder ? "," + util::Utf8(edit::kLimiter) : "") + "[ao]";
+}
+
 // "Mix all audio tracks": mpv's lavfi-complex sums the audio tracks of the file into the one audio output (video track
 // selection stays normal). A ready mix among them (Monitor Recorder's clips) plays instead of the tracks it holds, and
-// in Edit mode only the ticked tracks count, so what is heard is what an export will have. Called while a file is being
-// opened, before anything is decoded, and again whenever the answer may have changed.
+// in Edit mode the ticks and volumes of the Tracks tab count, so what is heard is what an export will have. Called while
+// a file is being opened, before anything is decoded, and again whenever the answer may have changed.
 void App::ApplyAudioMix() {
     if (!mpv_ || !bar_.hasFile) return;
-    std::vector<TrackInfo> all, kept, play;
-    for (const auto& t : GetTracks(mpv_)) {
-        if (t.type != "audio") continue;
-        all.push_back(t);
-        if (t.external || !EditActive() || editor_->Keeps((int)t.stream)) kept.push_back(t);
+    std::vector<TrackInfo> all;
+    for (const auto& t : GetTracks(mpv_))
+        if (t.type == "audio") all.push_back(t);
+    const auto heard = EditActive() ? editor_->Heard(s_.mixAudioTracks) : std::nullopt;
+    std::vector<std::pair<int64_t, double>> play;
+    for (const auto& t : all) {
+        if (heard && !t.external) {
+            for (const auto& part : *heard)
+                if (part.stream == t.stream) play.push_back({t.id, part.volume});
+        } else if (s_.mixAudioTracks && std::none_of(all.begin(), all.end(), [&](const TrackInfo& other) {
+                       return edit::CoversTrack(other.title, t.title);
+                   })) {
+            play.push_back({t.id, 1});
+        }
     }
-    std::copy_if(kept.begin(), kept.end(), std::back_inserter(play), [&](const TrackInfo& t) {
-        return std::none_of(kept.begin(), kept.end(), [&](const TrackInfo& other) { return edit::CoversTrack(other.title, t.title); });
-    });
-    const bool mix = s_.mixAudioTracks && play.size() >= 2;
+    const bool mix = play.size() >= 2 || (play.size() == 1 && play[0].second != 1);
     std::string plan;
-    if (mix) {
-        for (const auto& t : play) plan += "[aid" + std::to_string(t.id) + "]";
-        plan += "amix=inputs=" + std::to_string(play.size()) + ":duration=longest:normalize=0[ao]";
-    } else if ((s_.mixAudioTracks || kept.size() < all.size()) && play.size() < all.size()) {
-        plan = play.empty() ? "no" : std::to_string(play[0].id);
-    }
+    if (mix) plan = MixGraph(play);
+    else if ((heard || s_.mixAudioTracks) && play.size() < all.size()) plan = play.empty() ? "no" : std::to_string(play[0].first);
     if (plan == audioPlan_) return;
     const std::string first = all.empty() ? "auto" : std::to_string(all[0].id);
-    if (!mix && !audioMixed_ && mpvx::GetStr(mpv_, "aid") == (plan.empty() ? first : plan)) {
+    const bool wasMix = !audioPlan_.empty() && audioPlan_[0] == '[';
+    if (!mix && !wasMix && mpvx::GetStr(mpv_, "aid") == (plan.empty() ? first : plan)) {
         audioPlan_ = plan;  // that track plays already
         return;
     }
@@ -1036,7 +1058,7 @@ void App::ApplyAudioMix() {
         mpvx::SetStr(mpv_, "aid", (plan.empty() ? first : plan).c_str());
     }
     audioPlan_ = plan;
-    audioMixed_ = mix ? (int)play.size() : 0;
+    audioMixed_ = play.size() >= 2 ? (int)play.size() : 0;
     util::TimingLog(("audio: " + (plan.empty() ? "first track" : plan)).c_str());
     // mpv would go on at the next keyframe, 4 s later in some recordings.
     if (pos >= 0) SeekTo(pos, true);

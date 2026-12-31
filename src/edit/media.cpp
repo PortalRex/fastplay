@@ -108,6 +108,7 @@ MediaInfo ParseProbe(const std::wstring& path, const std::string& json) {
             if (st.kind != Json::Object) continue;
             StreamInfo s;
             s.index = (int)st.Num("index");
+            s.id = (int)std::strtol(st.Str("id").c_str(), nullptr, 0);  // "0x2"
             s.type = st.Str("codec_type");
             s.codec = st.Str("codec_name");
             s.width = (int)st.Num("width");

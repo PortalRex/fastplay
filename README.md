@@ -81,8 +81,9 @@ the pre-warm itself takes as long as the device libmpv would have created.
   chosen in mpv's `on_preloaded` hook, before anything is decoded: chosen later, playback went on at the next keyframe,
   half a second into ShadowPlay's recordings and four into other ones. Monitor Recorder's clips already hold mixes as
   tracks of their own ("Everything", "All programs"). Those are played and exported as they are instead of being added
-  to the tracks in them. Their "Second microphone" is the same voice again (the raw one next to NVIDIA Broadcast's, for
-  example), so it is only heard, and only mixed in, once "Microphone" is unticked.
+  to the tracks in them, and mixed anew once a program is unticked or has another volume. Their "Second microphone" is
+  the same voice again (the raw one next to NVIDIA Broadcast's, for example), so it is only heard, and only mixed in,
+  once "Microphone" is unticked.
 - **Fix delay** (Audio menu): for recordings whose sound comes seconds late (capture cards), drifting over time.
   FastPlay reads the whole file in the background (idle CPU, very low disk priority; about 5 s per minute of 1440p60
   on a hard disk), matches moments where the picture changes with moments where the sound changes, and finds the
@@ -124,10 +125,10 @@ before and after: 464 / 476 ms median). Entering Edit mode on the 32 GB recordin
 now 1.7 s).
 
 Layout as in FastCut: menu strip (File / Edit / Playback / View / Tools), video, side panel with **Segments** (cards with
-include checkbox, cut warnings, drag to reorder), **Tracks** (which streams to export; you hear what is ticked, so
-unticking one program's sound mutes it at once, and any ready mix that it is in; with "Mix all audio tracks" off you hear
-the first ticked track; rotation override, stream details, extract all) and **Files** (FastPlay's playlist: open,
-reorder, merge files, export all), the timeline
+include checkbox, cut warnings, drag to reorder), **Tracks** (which streams to export, and a volume slider for each sound
+track; you hear what is ticked, as loud as it is set, so unticking one program's sound mutes it at once; with "Mix all
+audio tracks" off you hear the first ticked track; rotation override, stream details, extract all) and **Files**
+(FastPlay's playlist: open, reorder, merge files, export all), the timeline
 (ruler, thumbnail strip, waveform, keyframe marks, segment bars: drag to create, move, resize with Shift snapping to
 keyframes, wheel zoom, middle/Alt drag pan, timeline markers with their labels), the transport row (`[` start box, transport, time box, volume, end box
 `]`) and the export bar (tracks, loading progress, status, progress + cancel, Discord toggle and size limit, format,
@@ -149,6 +150,12 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
   templates, output folder, speed change (audio sped up to match, pitch kept), rotation override, metadata/chapters,
   fast start, **Discord-ready** (H.264 stays lossless; HEVC/AV1/10-bit re-encoded to H.264, fitted under 10 / 50 /
   500 MB or a custom limit), output verification, and the one-time "export to an SSD instead" tip when source and output share a hard disk.
+- **Volume of each sound track** (Tracks tab): the slider goes from 0 to 200 %, a double click on it is 100 % again.
+  50 % sounds about half as loud (-10 dB), 200 % twice as loud (+10 dB). Your friends in a call can be louder than the
+  game, or the only track of any video quieter. Every export has the volumes, also a lossless one: the picture and the
+  tracks that stay as they were are copied, the others are written anew (AAC), and so is a mix that no longer fits what
+  is ticked. With a track above 100 % a limiter keeps the sum from being distorted. The volumes count until the file is
+  closed.
 - **Export formats**: video containers (MP4, MKV, MOV, WebM, TS, AVI), animations (GIF, animated WebP, APNG) and
   sound-only files (M4A, MKA, MP3, FLAC, WAV, OGG, Opus). Streams are copied whenever the container takes them; what
   it can't take is converted: H.264 into WebM becomes AV1 on an NVIDIA GPU (VP9 without one, and always VP9 with
@@ -161,7 +168,7 @@ back to View mode's MPC-HC keys; remap in `fastplay.ini` `[edit_keys]`):
   (down to 8 fps), then narrower again, until they fit.
 - **Overwrite the original** (File > *Export and overwrite the original...*, or the check box at the bottom of the
   Export dialog, which then shows a red warning): the included segments become one lossless file in the source's own
-  format (no Discord re-encode, size limit or audio mix), written next to the source and checked, and only then put
+  format (no Discord re-encode or size limit, sound tracks kept apart), written next to the source and checked, and only then put
   in its place (same name and creation date); FastPlay closes the file for the swap and reopens the result. Asks
   once more before starting, never stays switched on, and there is no undo. Markers inside the kept parts move with
   them; the autosaved segments of the old cut are dropped. If the check finds a problem or another program has the
@@ -308,7 +315,8 @@ fullscreen, tray · `controls.cpp` owner-drawn control bar and thumbnail popup �
 after playback, video/audio extras, taskbar, file types, clip and Discord-clip export, help · `dialogs.cpp` small dialogs · `mediatypes.cpp`
 file types and playlist files.
 `src/edit/` (Edit mode): `editor.cpp` layout, loading, jobs · `editactions.cpp` actions, keys, menus, segments, export
- and tools · `panel.cpp` flat buttons/strips · `timeline.cpp`, `segcards.cpp` (+ `uicanvas.h`) the two big controls ·
+ and tools · `panel.cpp` flat buttons/strips · `timeline.cpp`, `segcards.cpp`, `trackcards.cpp` (+ `cardlist.cpp`,
+`uicanvas.h`) the big controls ·
 `exporter.cpp` all cut modes, Discord, merge, verify, tools · `media.cpp` probe, keyframes, waveform · `ffrun.cpp`
 process runner (job objects, cancellation) · `segio.cpp` projects, import/export, JSON5 · `eddialogs.cpp` dialogs ·
 `common.cpp` settings and helpers.
@@ -329,8 +337,9 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
   image. `tools\run-test.ps1` and `tools\seektest.ps1` use it. `FASTPLAY_INSTANCE=<name>` gives a test run its own
   single-instance name (used to benchmark the warm tray instance).
 - Edit mode in tests: `edit <action id>` runs an Edit-mode action, `editset cut_mode|merge|size_mb|discord|format
-  <value>` changes export options, `editset tab <n>` and `editset track_on|track_off <row>` work the side panel,
-  `editstate` logs the segments, the ticked tracks and the status. In test mode jobs write only to
+  <value>` changes export options, `editset tab <n>`, `editset track_on|track_off <row>` and
+  `editset volume <row> <percent>` work the side panel, `editstate` logs the segments, the ticked tracks with their
+  volumes and the status. In test mode jobs write only to
   `FASTPLAY_EDIT_OUT` (else FastPlay's cache folder), confirmation dialogs are skipped and message boxes are logged.
 - `tools\media-test.ps1 -Files a.mov,b.mkv`: per file, first frame, libmpv's view against ffprobe (format, codecs,
   hwdec, length), a seek to the middle, Edit mode (probe + keyframes) and a 5 s keyframe-cut export into `-OutDir`.
@@ -338,7 +347,7 @@ process runner (job objects, cancellation) · `segio.cpp` projects, import/expor
   after Ctrl+S, and a saved file that is in use or was deleted, and stay deleted when all of them are deleted. Its two parts
   (`-Part windows` and `-Part files`) can run at the same time.
 - `tools\edit-tests\build-export.cmd` builds `test_export.exe`, which exports in every mode and measures the results. Its
-  groups (`modes`, `tracks`, `times`, `speeds`, `tools`, `big`) can run at the same time, one name per call.
+  groups (`modes`, `volumes`, `tracks`, `times`, `speeds`, `tools`, `big`) can run at the same time, one name per call.
 - `tools\ui-mouse-test.ps1 -File <long video>`: 19 click/drag checks (seekbar click and drag, play button, volume
   slider, click/wheel/double-click on the video, Edit-mode timeline seek, drag-create, move, both edges, undo/redo,
   selection, wheel zoom, segment cards). It drives a hidden test copy with mouse window messages only

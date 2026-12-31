@@ -1,5 +1,5 @@
-// Off-screen render test for the edit-mode Timeline and SegmentCards. Creates a never-activated popup beyond every
-// monitor, fills both controls with fake data, renders them with PrintWindow into BMPs under bench\edit-tests\ui\,
+// Off-screen render test for the edit-mode Timeline, SegmentCards and TrackCards. Creates a never-activated popup beyond every
+// monitor, fills the controls with fake data, renders them with PrintWindow into BMPs under bench\edit-tests\ui\,
 // drives a few interactions by calling the controls' own handlers directly (no synthesized input), and times paints.
 #define _ALLOW_KEYWORD_MACROS
 #include <algorithm>
@@ -19,34 +19,18 @@
 // White-box access to the controls' private Impl so the test can call their mouse handlers directly.
 #define private public
 #include "../../src/edit/timeline.h"
+#include "../../src/edit/cardlist.h"
 #include "../../src/edit/segcards.h"
+#include "../../src/edit/trackcards.h"
 #include "../../src/edit/timeline.cpp"
+#include "../../src/edit/cardlist.cpp"
 #include "../../src/edit/segcards.cpp"
+#include "../../src/edit/trackcards.cpp"
 #undef private
 
 #ifndef PW_RENDERFULLCONTENT
 #define PW_RENDERFULLCONTENT 0x00000002
 #endif
-
-// Stand-ins for common.cpp (written elsewhere).
-namespace edit {
-std::wstring Fmt(double s, bool millis) {
-    if (!std::isfinite(s)) s = 0;
-    bool neg = s < 0;
-    long long total = std::llround(std::fabs(s) * 1000);
-    long long h = total / 3600000, m = total / 60000 % 60, sec = total / 1000 % 60, ms = total % 1000;
-    wchar_t buf[64];
-    if (millis) swprintf(buf, 64, L"%s%02lld:%02lld:%02lld.%03lld", neg ? L"-" : L"", h, m, sec, ms);
-    else swprintf(buf, 64, L"%s%02lld:%02lld:%02lld", neg ? L"-" : L"", h, m, sec);
-    return buf;
-}
-const std::vector<uint32_t>& Palette() {
-    static const std::vector<uint32_t> p = {RGB(0x3b, 0x82, 0xf6), RGB(0x22, 0xc5, 0x5e), RGB(0xf5, 0x9e, 0x0b),
-                                            RGB(0xec, 0x48, 0x99), RGB(0x8b, 0x5c, 0xf6), RGB(0x14, 0xb8, 0xa6),
-                                            RGB(0xef, 0x44, 0x44), RGB(0x84, 0xcc, 0x16)};
-    return p;
-}
-}  // namespace edit
 
 using namespace edit;
 
@@ -466,8 +450,62 @@ int main() {
     Check(ci.scrollY == ci.MaxScroll(), "EnsureVisible scrolls to the last card");
     cards.current = (int)segs.size() - 1;
     Capture(cards.Hwnd(), L"cards_scrolled");
-    ci.OnWheel(WHEEL_DELTA);
+    SendMessageW(cards.Hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
     Check(ci.scrollY == ci.MaxScroll() - ci.ItemH(), "wheel scrolls one card");
+
+    // ---- the sound tracks ----
+    auto clip = std::make_shared<MediaInfo>();
+    for (const wchar_t* name : {L"", L"Everything", L"Microphone", L"Second microphone", L"All programs", L"Discord", L"Star Runner"}) {
+        StreamInfo st;
+        st.index = (int)clip->streams.size();
+        st.type = st.index ? "audio" : "video";
+        st.codec = st.index ? "aac" : "h264";
+        st.title = name;
+        if (st.index) st.channels = 2, st.sampleRate = 48000, st.bitRate = 192000;
+        else st.width = 2560, st.height = 1440, st.fps = 60;
+        clip->streams.push_back(st);
+    }
+    TrackCards tracks;
+    int changes = 0;
+    Check(tracks.Create(inst, host), "track cards created");
+    tracks.SetDpi(96);
+    tracks.media = &clip;
+    tracks.changed = [&] { changes++, tracks.Refresh(); };
+    SetWindowPos(tracks.Hwnd(), nullptr, 420, 200, 400, 420, SWP_NOZORDER | SWP_NOACTIVATE);
+    tracks.Refresh();
+    Pump();
+    Capture(tracks.Hwnd(), L"tracks");
+    TrackCards::Impl& ti2 = *tracks.impl_;
+    auto slider = [&](int i, int percent) {
+        const RECT r = ti2.SliderRect(ti2.ItemRect(i));
+        return POINT{r.left + (r.right - r.left) * percent / 200, (r.top + r.bottom) / 2};
+    };
+    auto check = [&](int i) { return POINT{ti2.CheckRect(ti2.ItemRect(i)).left + 5, ti2.ItemRect(i).top + 12}; };
+    StreamInfo &discord = clip->streams[5], &game = clip->streams[6];
+    ti2.OnDown(slider(5, 100));
+    Check(discord.volume == 1, "holding a slider at 100 percent changes nothing");
+    ti2.OnMove(slider(5, 150), MK_LBUTTON);
+    Check(discord.volume > 1.45 && discord.volume < 1.55 && !changes, "dragging a slider");
+    ti2.OnUp(0);
+    Check(changes == 1 && discord.keep, "it counts once the slider is let go");
+    ti2.OnDown(slider(6, 100));
+    ti2.OnMove(slider(6, -50), MK_LBUTTON);
+    ti2.OnUp(0);
+    Check(game.volume == 0, "all the way to the left is silent");
+    ti2.OnDown(slider(6, 0));
+    ti2.OnMove(slider(6, 60), MK_LBUTTON);
+    ti2.OnUp(0);
+    ti2.OnDown(check(2));
+    ti2.OnUp(0);
+    Check(!clip->streams[2].keep && changes == 4, "unticking a track");
+    ti2.OnDown(slider(2, 150));
+    Check(clip->streams[2].keep && clip->streams[2].volume == 1, "a track that is left out has no slider: the click ticks it");
+    ti2.OnUp(0);
+    ti2.OnDown(check(2));
+    ti2.OnUp(0);
+    Capture(tracks.Hwnd(), L"tracks_changed");
+    ti2.OnDoubleClick(slider(5, 150));
+    Check(discord.volume == 1, "a double click on a slider: 100 percent again");
 
     // ---- 144 dpi ----
     tl.SetDpi(144);
@@ -481,6 +519,10 @@ int main() {
     Check(tl.PreferredHeight() == 30 + 75 + 51 + 51 + 6, "preferred height at 144 dpi");
     Capture(tl.Hwnd(), L"tl_144dpi");
     Capture(cards.Hwnd(), L"cards_144dpi");
+    tracks.SetDpi(144);
+    SetWindowPos(tracks.Hwnd(), nullptr, 520, 260, 560, 420, SWP_NOZORDER | SWP_NOACTIVATE);
+    tracks.Refresh();
+    Capture(tracks.Hwnd(), L"tracks_144dpi");
 
     // No media: plain background.
     tl.hasMedia = false;
@@ -488,7 +530,7 @@ int main() {
 
     DestroyWindow(host);
     Pump();
-    Check(tl.Hwnd() == nullptr && cards.Hwnd() == nullptr, "child windows destroyed with the host");
+    Check(!tl.Hwnd() && !cards.Hwnd() && !tracks.Hwnd(), "child windows destroyed with the host");
     printf("thumb wants: %d (last %zu times)\n", thumbs.wants, thumbs.lastWantCount);
     printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;

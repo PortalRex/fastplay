@@ -687,8 +687,7 @@ void App::DiscordClip() {
                 if (st.encrypted) throw edit::EditError(L"This file is DRM-protected (copy-protected tracks), so it can't be cut.");
                 streams.push_back(st.index);
             }
-            int audio = 0;  // the tracks that are added up
-            for (int index : m.EachSoundOnce(streams)) audio += m.streams[index].type == "audio";
+            const size_t audio = m.Heard().size();  // the tracks that are added up
             edit::KeyframeIndex kfi = m.Video() ? edit::Keyframes(m, m.Video()->index, cancel.get()) : edit::KeyframeIndex{};
             std::atomic<int> lastPct{-2};
             edit::ProgressFn progress = [&lastPct, notify](double f, const std::wstring& msg) {

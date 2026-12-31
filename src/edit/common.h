@@ -31,6 +31,7 @@ struct KeyframeIndex {
 
 struct StreamInfo {
     int index = 0;
+    int id = 0;         // the number that the file itself gives it (0 = none)
     std::string type;   // video, audio, subtitle, data, attachment
     std::string codec;
     std::wstring language, title;
@@ -44,12 +45,26 @@ struct StreamInfo {
     bool isCoverArt = false;
     bool encrypted = false;  // DRM (iTunes FairPlay "drmi"/"drms"...): ffmpeg can neither copy nor decode it
     bool keep = true;    // exported (Tracks tab)
-    std::wstring Details() const;
+    double volume = 1;   // how loud it is played and exported (Tracks tab): 1 = as it was recorded, see VolumeFilter
+    std::wstring Details() const;  // "aac · 48 kHz · stereo"
 };
 
 struct Chapter {
     double start = 0, end = 0;
     std::wstring title;
+};
+
+// One of the audio tracks that are added up, and how loud.
+struct SoundPart {
+    int stream = 0;
+    double volume = 1;
+};
+
+// An audio track of an export: which of the source's it is, and what is added up for it.
+struct SoundTrack {
+    int stream = 0;
+    std::vector<SoundPart> parts;
+    bool IsAsRecorded() const { return parts.size() == 1 && parts[0].stream == stream && parts[0].volume == 1; }
 };
 
 struct MediaInfo {
@@ -66,9 +81,16 @@ struct MediaInfo {
     const StreamInfo* Audio() const;
     double MediaDuration() const;     // longest audio/video stream (container duration can be stretched by subtitles)
 
-    void Keep(size_t stream, bool keep);  // a tick in the Tracks tab; ready mixes follow what they hold
-    // These stream indexes without the audio tracks that are part of another one of them, so nothing is heard twice.
-    std::vector<int> EachSoundOnce(const std::vector<int>& indexes) const;
+    // What the boxes and volumes of the Tracks tab make of the sound. A ready mix (see HoldsTrack) follows them: when
+    // something in it is unticked or has another volume, it is mixed anew from what is ticked.
+    std::vector<SoundPart> Heard() const;         // all ticked audio tracks together, each sound once
+    std::vector<SoundTrack> SoundTracks() const;  // ... kept apart, as in a lossless export
+    bool IsMixedAnew(const StreamInfo& mix) const;
+    bool IsLeftOut(const StreamInfo& s) const;    // ticked, but in no mix: the second microphone next to the first one
+
+private:
+    bool IsMix(const StreamInfo& s) const;
+    std::vector<SoundPart> PartsOf(const StreamInfo* mix) const;
 };
 
 // Monitor Recorder's clips have an audio track per program and, before those, ready mixes: "Everything", and "All
@@ -79,6 +101,12 @@ bool HoldsTrack(const std::wstring& mix, const std::wstring& track);
 // is what a mix holds, and the "Second microphone": the same voice again, for example with the noise around it. No mix
 // holds that one. It is heard once "Microphone" is unticked.
 bool CoversTrack(const std::wstring& track, const std::wstring& other);
+
+// The ffmpeg filter for a volume, "" for 1. A track at 0.5 sounds half as loud (-10 dB), one at 2 twice as loud (+10 dB).
+std::wstring VolumeFilter(double volume);
+
+// Comes after volumes above 1: where the sound would get too loud for a file, it is held back instead of crackling.
+inline const wchar_t kLimiter[] = L"alimiter=level=0";
 
 // What a file calls a track. MP4 files have no titles, only a handler name, and that often says nothing
 // ("SoundHandler"): then this is empty.

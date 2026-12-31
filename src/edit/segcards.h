@@ -1,6 +1,5 @@
-// SegmentCards (Theme.cs): the Segments tab's scrollable list of segment cards (color bar, number, label, start →
-// end, duration, tags, include checkbox, warning line), owner-drawn with GDI, virtualized for long lists, cards
-// draggable to reorder. Plus small shared dark-theme painting helpers for edit mode.
+// SegmentCards (Theme.cs): the Segments tab's list of segment cards (color bar, number, label, start → end, duration,
+// tags, include checkbox, warning line), draggable to reorder. Plus edit mode's colors and fonts.
 #pragma once
 #include "common.h"
 #include <set>
@@ -18,7 +17,7 @@ struct SegmentCardsCallbacks {
 class SegmentCards {
 public:
     bool Create(HINSTANCE inst, HWND parent, SegmentCardsCallbacks cb);
-    HWND Hwnd() const { return hwnd_; }
+    HWND Hwnd() const;
     void SetDpi(int dpi);
     void Refresh();                // segments changed (count/contents)
     void EnsureVisible(int index);
@@ -36,8 +35,6 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
-    HWND hwnd_ = nullptr;
-    friend struct Impl;
 };
 
 // Edit-mode colors (Theme.cs, exact FastCut values), COLORREF (0x00BBGGRR).
@@ -48,6 +45,8 @@ constexpr uint32_t Bg = 0x001A1818, Panel = 0x00242121, Card = 0x00302C2C, CardH
                    Success = 0x007DC846, Error = 0x005F5FF0;
 HFONT UiFont(int dpi, bool bold = false);   // cached per DPI; do not delete
 HFONT MonoFont(int dpi, bool large = false);
+HFONT SmallFont(int dpi);
+HFONT CheckFont(int dpi);                   // Segoe MDL2 Assets, for the check marks of the cards
 }  // namespace theme
 
 }  // namespace edit

@@ -813,8 +813,8 @@ void Editor::SyncListSelection() {
     marked_.clear();
     if (tl_.selected >= 0) marked_.insert(tl_.selected);
     cards_.current = tl_.selected;
-    cards_.EnsureVisible(tl_.selected);
     cards_.Refresh();
+    cards_.EnsureVisible(tl_.selected);
     tl_.Invalidate();
     UpdateCutBoxes();
 }
@@ -836,8 +836,8 @@ void Editor::SelectIndex(int i, uint32_t mods, bool seek) {
     }
     tl_.selected = i;
     cards_.current = i;
-    cards_.EnsureVisible(i);
     cards_.Refresh();
+    cards_.EnsureVisible(i);
     tl_.Invalidate();
     UpdateCutBoxes();
     if (seek) Seek(segs_[i].start);
@@ -1597,7 +1597,7 @@ void Editor::Export(bool onlySelected, bool overwrite) {
     if (!overwrite) OfferFasterDrive(seconds / speed);
     int sel = (int)SendMessageW(rotationBox_, CB_GETCURSEL, 0, 0);
     int rotation = sel > 0 ? (sel - 1) * 90 : -1;
-    auto m = media_;
+    const auto m = std::make_shared<const MediaInfo>(*media_);  // the ticks and volumes can change while the job runs
     KeyframeIndex keyframes = kf_;
     EditSettings settings = JobSettings();
     bool verify = s_.verifyOutputs;

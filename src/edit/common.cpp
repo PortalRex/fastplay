@@ -75,18 +75,21 @@ using detail::Fixed;
 // ---------------------------------------------------------------- Models.cs
 
 std::wstring StreamInfo::Details() const {
-    std::wstring r;
+    std::vector<std::wstring> parts;
+    if (!language.empty() && language != L"und") parts.push_back(language);
+    if (!codec.empty()) parts.push_back(util::Wide(codec));
     if (type == "video") {
-        r = std::to_wstring(width) + L"x" + std::to_wstring(height) + L" " + util::Wide(Fixed(fps, 3)) + L"fps " +
-            util::Wide(pixFmt);
-        if (bitRate > 0) r += L" " + std::to_wstring(bitRate / 1000) + L"kb/s";
-        if (rotation != 0) r += L" rot " + std::to_wstring(rotation) + L"°";
-        if (isCoverArt) r += L" (cover)";
+        parts.push_back(std::to_wstring(width) + L"x" + std::to_wstring(height));
+        if (fps > 0 && !isCoverArt) parts.push_back(util::Wide(Fixed(fps, 2)) + L" fps");
+        if (rotation != 0) parts.push_back(L"rotated " + std::to_wstring(rotation) + L"°");
     } else if (type == "audio") {
-        r = std::to_wstring(sampleRate) + L"Hz " + std::to_wstring(channels) + L"ch";
-        if (bitRate > 0) r += L" " + std::to_wstring(bitRate / 1000) + L"kb/s";
+        parts.push_back(util::Wide(Fixed(sampleRate / 1000.0, 1)) + L" kHz");
+        parts.push_back(channels == 1 ? L"mono" : channels == 2 ? L"stereo" : std::to_wstring(channels) + L" channels");
     }
-    return title.empty() ? r : L"\"" + title + L"\" " + r;
+    if (bitRate > 0) parts.push_back(std::to_wstring(bitRate / 1000) + L" kb/s");
+    std::wstring r;
+    for (const auto& part : parts) r += (r.empty() ? L"" : L" · ") + part;
+    return r;
 }
 
 const StreamInfo* MediaInfo::Video() const {
@@ -110,15 +113,20 @@ double MediaInfo::MediaDuration() const {
 
 // ---------------------------------------------------------------- audio tracks that hold other ones
 
-static const wchar_t kSecondVoice[] = L"Second microphone";
+static const wchar_t kVoice[] = L"Microphone", kSecondVoice[] = L"Second microphone";
 
 bool HoldsTrack(const std::wstring& mix, const std::wstring& track) {
     if (mix == track || track == kSecondVoice) return false;
-    return mix == L"Everything" || (mix == L"All programs" && track != L"Everything" && track != L"Microphone");
+    return mix == L"Everything" || (mix == L"All programs" && track != L"Everything" && track != kVoice);
 }
 
 bool CoversTrack(const std::wstring& track, const std::wstring& other) {
-    return HoldsTrack(track, other) || (other == kSecondVoice && (track == L"Everything" || track == L"Microphone"));
+    return HoldsTrack(track, other) || (other == kSecondVoice && (track == L"Everything" || track == kVoice));
+}
+
+std::wstring VolumeFilter(double volume) {
+    // Twice as loud is +10 dB, and that is 10^(10/20) = 3.16 times the amplitude.
+    return volume == 1 ? L"" : L"volume=" + Num(std::pow(volume, std::log2(std::sqrt(10.0))));
 }
 
 static bool HoldsTrack(const StreamInfo& mix, const StreamInfo& track) {
@@ -133,32 +141,56 @@ std::wstring TrackTitle(const std::wstring& title, const std::wstring& handler) 
     return handler;
 }
 
-void MediaInfo::Keep(size_t stream, bool keep) {
-    StreamInfo& changed = streams[stream];
-    changed.keep = keep;
-    auto isMix = [&](const StreamInfo& s) {
-        return std::any_of(streams.begin(), streams.end(), [&](const StreamInfo& t) { return HoldsTrack(s, t); });
-    };
-    if (isMix(changed) && !keep) return;  // what it holds is still there track by track
-    // A mix can't leave out one program: unticking that takes the mix away too, and it is back once all of it is ticked.
-    auto isWhole = [&](const StreamInfo& mix) {
-        return std::all_of(streams.begin(), streams.end(),
-                           [&](const StreamInfo& s) { return s.keep || !HoldsTrack(mix, s) || isMix(s); });
-    };
-    for (auto& mix : streams)
-        if (HoldsTrack(mix, changed)) mix.keep = keep && (mix.keep || isWhole(mix));
+// What a new mix takes: the second microphone stands in for the first one when that is unticked.
+static bool TakesTrack(const StreamInfo& mix, const StreamInfo& track) {
+    return HoldsTrack(mix, track) || (mix.type == "audio" && track.title == kSecondVoice && HoldsTrack(mix.title, kVoice));
 }
 
-std::vector<int> MediaInfo::EachSoundOnce(const std::vector<int>& indexes) const {
-    auto isListed = [&](const StreamInfo& s) { return std::count(indexes.begin(), indexes.end(), s.index) > 0; };
-    auto isHeardIn = [&](const StreamInfo& other, const StreamInfo& s) {
-        return isListed(other) && other.type == "audio" && s.type == "audio" && CoversTrack(other.title, s.title);
-    };
-    std::vector<int> r;
+bool MediaInfo::IsMix(const StreamInfo& s) const {
+    return std::any_of(streams.begin(), streams.end(), [&](const StreamInfo& t) { return HoldsTrack(s, t); });
+}
+
+// With nothing of it ticked on its own, a mix is wanted as it was recorded.
+bool MediaInfo::IsMixedAnew(const StreamInfo& mix) const {
+    bool hasTicked = false, isWhole = true;
+    for (const auto& s : streams) {
+        if (!HoldsTrack(mix, s)) continue;
+        const bool isSmallerMix = IsMix(s);  // unticked, it takes nothing away: what it holds counts
+        hasTicked |= s.keep && !isSmallerMix;
+        isWhole &= s.keep ? s.volume == 1 : isSmallerMix;
+    }
+    return mix.keep && hasTicked && !isWhole;
+}
+
+bool MediaInfo::IsLeftOut(const StreamInfo& s) const {
+    auto isTickedVoice = [](const StreamInfo& t) { return t.type == "audio" && t.keep && t.title == kVoice; };
+    return s.type == "audio" && s.keep && s.title == kSecondVoice && std::any_of(streams.begin(), streams.end(), isTickedVoice);
+}
+
+// What is added up for a mix, or for all that is heard (nullptr).
+std::vector<SoundPart> MediaInfo::PartsOf(const StreamInfo* mix) const {
+    auto isWanted = [&](const StreamInfo& s) { return s.type == "audio" && s.keep && (!mix || TakesTrack(*mix, s)); };
+    auto plays = [&](const StreamInfo& s) { return isWanted(s) && !IsMixedAnew(s); };
+    std::vector<SoundPart> parts;
+    for (const auto& s : streams) {
+        auto hasItAlready = [&](const StreamInfo& other) { return plays(other) && CoversTrack(other.title, s.title); };
+        if (!plays(s) || std::any_of(streams.begin(), streams.end(), hasItAlready)) continue;
+        double volume = s.volume;  // times those of the mixes that it is in
+        for (const auto& other : streams)
+            if ((&other == mix || isWanted(other)) && TakesTrack(other, s)) volume *= other.volume;
+        parts.push_back({s.index, volume});
+    }
+    return parts;
+}
+
+std::vector<SoundPart> MediaInfo::Heard() const { return PartsOf(nullptr); }
+
+std::vector<SoundTrack> MediaInfo::SoundTracks() const {
+    std::vector<SoundTrack> tracks;
     for (const auto& s : streams)
-        if (isListed(s) && std::none_of(streams.begin(), streams.end(), [&](const StreamInfo& other) { return isHeardIn(other, s); }))
-            r.push_back(s.index);
-    return r;
+        if (s.type == "audio" && s.keep)
+            tracks.push_back({s.index, IsMixedAnew(s) ? PartsOf(&s) : std::vector<SoundPart>{{s.index, s.volume}}});
+    return tracks;
 }
 
 // ---------------------------------------------------------------- EditSettings ([edit] in fastplay.ini)

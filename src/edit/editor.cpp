@@ -82,7 +82,7 @@ void Editor::CreateWindows() {
     created_ = true;
     HINSTANCE inst = app_->inst_;
     HWND main = app_->hwnd_;
-    INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_LISTVIEW_CLASSES | ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX ic = {sizeof ic, ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&ic);
     panelBrush_ = CreateSolidBrush(theme::Panel);
 
@@ -581,31 +581,6 @@ void Editor::BuildSidePanel() {
                 util::FocusIfActive(self->app_->hwnd_);
             }
             return 0;
-        case WM_NOTIFY: {
-            auto* nm = (NMHDR*)l;
-            if (nm->hwndFrom == self->trackList_) {
-                if (nm->code == LVN_ITEMCHANGED) {
-                    auto* lv = (NMLISTVIEW*)l;
-                    if (!self->rebuildingTracks_ && (lv->uChanged & LVIF_STATE) &&
-                        ((lv->uNewState ^ lv->uOldState) & LVIS_STATEIMAGEMASK) && self->media_ &&
-                        lv->iItem >= 0 && lv->iItem < (int)self->media_->streams.size()) {
-                        self->media_->Keep(lv->iItem, ListView_GetCheckState(self->trackList_, lv->iItem) != 0);
-                        self->TracksChanged();
-                    }
-                } else if (nm->code == NM_DBLCLK) {
-                    self->Run(L"streaminfo");
-                } else if (nm->code == NM_CUSTOMDRAW) {
-                    auto* cd = (NMLVCUSTOMDRAW*)l;
-                    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
-                    if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-                        cd->clrText = theme::Text;
-                        cd->clrTextBk = theme::Panel;
-                        return CDRF_DODEFAULT;
-                    }
-                }
-            }
-            return 0;
-        }
         case WM_DROPFILES:
             return SendMessageW(self->app_->hwnd_, m, w, l);
         }
@@ -689,28 +664,14 @@ void Editor::BuildSidePanel() {
     segBar_.layout = iconRow;
 
     // Tracks page
-    trackList_ = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | LVS_SINGLESEL,
-                                 0, 0, 10, 10, side_, nullptr, inst, nullptr);
-    ListView_SetExtendedListViewStyle(trackList_, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-    ListView_SetBkColor(trackList_, theme::Panel);
-    ListView_SetTextBkColor(trackList_, theme::Panel);
-    ListView_SetTextColor(trackList_, theme::Text);
+    tracks_.media = &media_;
+    tracks_.changed = [this] { TracksChanged(); };
+    tracks_.Create(inst, side_);
     using SetTheme = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
     static SetTheme setTheme = [] {
         HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         return ux ? (SetTheme)GetProcAddress(ux, "SetWindowTheme") : nullptr;
     }();
-    if (setTheme) {
-        setTheme(trackList_, L"DarkMode_Explorer", nullptr);
-        setTheme(ListView_GetHeader(trackList_), L"DarkMode_ItemsView", nullptr);
-    }
-    const std::pair<const wchar_t*, int> cols[] = {{L"#", 40}, {L"Type", 64}, {L"Codec", 80}, {L"Lang", 44}, {L"Details", 240}};
-    for (int i = 0; i < 5; i++) {
-        LVCOLUMNW c = {LVCF_TEXT | LVCF_WIDTH};
-        c.pszText = (LPWSTR)cols[i].first;
-        c.cx = MulDiv(cols[i].second, dpi_, 96);
-        ListView_InsertColumn(trackList_, i, &c);
-    }
     trackBar_.Create(inst, side_, theme::Panel);
     rotationBox_ = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL, 0, 0, 10, 200,
                                    trackBar_.Hwnd(), nullptr, inst, nullptr);
@@ -807,7 +768,7 @@ void Editor::ShowTab(int i) {
     ShowWindow(cards_.Hwnd(), i == 0 && !segsEmpty ? SW_SHOW : SW_HIDE);
     ShowWindow(segSummary_.Hwnd(), i == 0 && !segsEmpty ? SW_SHOW : SW_HIDE);
     ShowWindow(segBar_.Hwnd(), i == 0 ? SW_SHOW : SW_HIDE);
-    ShowWindow(trackList_, i == 1 ? SW_SHOW : SW_HIDE);
+    ShowWindow(tracks_.Hwnd(), i == 1 ? SW_SHOW : SW_HIDE);
     ShowWindow(trackBar_.Hwnd(), i == 1 ? SW_SHOW : SW_HIDE);
     ShowWindow(fileList_, i == 2 ? SW_SHOW : SW_HIDE);
     ShowWindow(fileBar_.Hwnd(), i == 2 ? SW_SHOW : SW_HIDE);
@@ -831,7 +792,7 @@ void Editor::LayoutSide(const RECT& rc) {
     PlaceWindow(segSummary_.Hwnd(), g, rc.bottom - barH - sumH, w, sumH);
     PlaceWindow(cards_.Hwnd(), g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH - sumH));
     PlaceWindow(trackBar_.Hwnd(), g, rc.bottom - barH, w, barH);
-    PlaceWindow(trackList_, g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH));
+    PlaceWindow(tracks_.Hwnd(), g, tabH, w, std::max(0, (int)rc.bottom - tabH - barH));
     int hint = MulDiv(32, dpi_, 96);
     PlaceWindow(fileBar_.Hwnd(), g, rc.bottom - barH, w, barH);
     PlaceWindow(fileList_, g, tabH + hint, w, std::max(0, (int)rc.bottom - tabH - hint - barH));
@@ -868,10 +829,10 @@ void Editor::OnDpi(int dpi) {
     for (Panel* p : {&menuStrip_, &controlRow_, &exportBar_, &tabStrip_, &segBar_, &trackBar_, &fileBar_, &segSummary_}) p->SetDpi(dpi);
     tl_.SetDpi(dpi);
     cards_.SetDpi(dpi);
+    tracks_.SetDpi(dpi);
     for (HWND b : {cutStartBox_, cutEndBox_}) SendMessageW(b, WM_SETFONT, (WPARAM)theme::MonoFont(dpi, false), TRUE);
     SendMessageW(timeBox_, WM_SETFONT, (WPARAM)theme::MonoFont(dpi, true), TRUE);
     SendMessageW(fileList_, LB_SETITEMHEIGHT, 0, MulDiv(24, dpi, 96));
-    SendMessageW(trackList_, WM_SETFONT, (WPARAM)theme::UiFont(dpi), TRUE);
     SendMessageW(fileList_, WM_SETFONT, (WPARAM)theme::UiFont(dpi), TRUE);
     SendMessageW(rotationBox_, WM_SETFONT, (WPARAM)theme::UiFont(dpi), TRUE);
     if (active_) app_->Layout();
@@ -1141,7 +1102,7 @@ void Editor::UpdateUiForMedia() {
     SetWindowTextW(timeBox_, FmtT(0).c_str());
     SendMessageW(rotationBox_, CB_SETCURSEL, 0, 0);
     app_->thumbWnd_->Hide();
-    RebuildTrackList();
+    tracks_.Refresh();
     RebuildSegList();
     UpdateChecks();
     controlRow_.Relayout();
@@ -1155,44 +1116,20 @@ void Editor::ApplyTimelineHeight() {
     if (active_) app_->Layout();
 }
 
-void Editor::RebuildTrackList() {
-    if (!trackList_) return;
-    rebuildingTracks_ = true;
-    SendMessageW(trackList_, WM_SETREDRAW, FALSE, 0);
-    ListView_DeleteAllItems(trackList_);
-    if (media_) {
-        for (size_t i = 0; i < media_->streams.size(); i++) {
-            const auto& s = media_->streams[i];
-            std::wstring cells[] = {std::to_wstring(s.index), util::Wide(s.type), util::Wide(s.codec), s.language, s.Details()};
-            LVITEMW it = {LVIF_TEXT};
-            it.iItem = (int)i;
-            it.pszText = cells[0].data();
-            ListView_InsertItem(trackList_, &it);
-            for (int c = 1; c < 5; c++) ListView_SetItemText(trackList_, (int)i, c, cells[c].data());
-        }
-        ShowTicks();
-    }
-    rebuildingTracks_ = false;
-    SendMessageW(trackList_, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(trackList_, nullptr, TRUE);
-}
-
-void Editor::ShowTicks() {
-    const bool rebuilding = std::exchange(rebuildingTracks_, true);
-    for (size_t i = 0; i < media_->streams.size(); i++) ListView_SetCheckState(trackList_, (int)i, media_->streams[i].keep);
-    rebuildingTracks_ = rebuilding;
-}
-
 void Editor::TracksChanged() {
-    ShowTicks();
+    tracks_.Refresh();
     UpdateSegHeader();
     app_->ApplyAudioMix();
 }
 
-bool Editor::Keeps(int stream) const {
-    if (!media_) return true;
-    return std::none_of(media_->streams.begin(), media_->streams.end(),
-                        [&](const StreamInfo& s) { return s.index == stream && !s.keep; });
+std::optional<std::vector<SoundPart>> Editor::Heard(bool mixed) const {
+    if (!media_) return std::nullopt;
+    if (mixed) return media_->Heard();
+    const auto& streams = media_->streams;
+    if (std::all_of(streams.begin(), streams.end(), [](const StreamInfo& s) { return s.type != "audio" || (s.keep && s.volume == 1); }))
+        return std::nullopt;
+    const auto tracks = media_->SoundTracks();
+    return tracks.empty() ? std::vector<SoundPart>() : tracks[0].parts;
 }
 
 void Editor::RefreshFileList() {
@@ -1325,8 +1262,12 @@ void Editor::SetOption(const std::wstring& key, const std::wstring& value) {
     else if (key == L"clipboard") s_.copyToClipboard = value == L"1";
     else if (key == L"clipboard_only") s_.clipboardOnly = value == L"1";
     else if (key == L"tab") ShowTab(_wtoi(value.c_str()));
-    else if (key == L"track_on" || key == L"track_off") {  // the same way as a click on its box
-        ListView_SetCheckState(trackList_, _wtoi(value.c_str()), key == L"track_on");
+    else if (key == L"track_on" || key == L"track_off" || key == L"volume") {  // "<row>", "<row> <percent>"
+        const size_t row = _wtoi(value.c_str()), space = value.find(L' ');
+        if (!media_ || row >= media_->streams.size()) return;
+        if (key != L"volume") media_->streams[row].keep = key == L"track_on";
+        else if (space != std::wstring::npos) media_->streams[row].volume = _wtoi(value.c_str() + space) / 100.0;
+        TracksChanged();
     }
     UpdateChecks();
     UpdateSegHeader();
@@ -1345,7 +1286,7 @@ std::wstring Editor::DebugState() const {
     if (media_) {
         s += L", kept";
         for (const auto& st : media_->streams)
-            if (st.keep) s += L" " + std::to_wstring(st.index);
+            if (st.keep) s += L" " + std::to_wstring(st.index) + (st.volume == 1 ? L"" : L"@" + Num(st.volume));
     }
     s += L", selected " + std::to_wstring(tl_.selected) + L", job " + std::to_wstring(jobRunning_) + L", status: " +
          (created_ ? exportBar_.items[2].text : L"");

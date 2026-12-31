@@ -99,12 +99,20 @@ static std::vector<std::wstring> ExportCase(const char* name, const MediaInfo& m
     return {};
 }
 
-// How loud a file's first audio track is on average, in dB.
-static double Loudness(const std::wstring& path) {
-    auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:0", L"-af", L"volumedetect",
-                                    L"-f", L"null", L"-"}, nullptr);
+// How loud an audio track of a file is on average, in dB.
+static double Loudness(const std::wstring& path, int track = 0) {
+    auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:" + std::to_wstring(track), L"-af",
+                                    L"volumedetect", L"-f", L"null", L"-"}, nullptr);
     size_t at = r.err.find("mean_volume:");
     return at == std::string::npos ? 0 : atof(r.err.c_str() + at + 12);
+}
+
+// The highest peak of a file's first audio track, in dB: above 0 it is distorted when it is played.
+static double Peak(const std::wstring& path) {
+    auto r = ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-i", path, L"-map", L"0:a:0", L"-af",
+                                    L"astats=measure_perchannel=none:measure_overall=Peak_level", L"-f", L"null", L"-"}, nullptr);
+    size_t at = r.err.find("Peak level dB:");
+    return at == std::string::npos ? -99 : atof(r.err.c_str() + at + 14);
 }
 
 // When a tone of 0.1 is heard for the first time in a file's first audio track, in seconds; -1 if it isn't in there. It counts
@@ -121,7 +129,7 @@ static double Begins(const std::wstring& path, int hertz, bool inARow = false) {
     return at >= Probe(path, nullptr).MediaDuration() - 0.1 ? -1 : at;  // it ends with the file: silence all the way
 }
 
-struct SoundTrack {
+struct ToneTrack {
     const wchar_t* name;
     const wchar_t* sound;
     double seconds;
@@ -136,7 +144,7 @@ struct Clip {
 };
 
 // 6 s of picture, with a keyframe every second, and these sound tracks.
-static Clip MakeClip(const wchar_t* name, const std::vector<SoundTrack>& tracks, const wchar_t* encoder = L"libx264") {
+static Clip MakeClip(const wchar_t* name, const std::vector<ToneTrack>& tracks, const wchar_t* encoder = L"libx264") {
     const std::wstring path = kOut + L"\\" + name + L".mp4";
     std::vector<std::wstring> args = {L"-hide_banner", L"-nostdin", L"-y", L"-v", L"error", L"-f", L"lavfi", L"-i",
                                       L"testsrc2=s=320x240:r=30:d=6"};
@@ -165,6 +173,25 @@ static void CheckSound(const std::vector<std::wstring>& outs, double loudness, d
     Check("sound tracks", (double)std::count_if(o.streams.begin(), o.streams.end(), [](auto& s) { return s.type == "audio"; }), 1, 0);
     Check("dB", Loudness(outs[0]), loudness, 0.4);
     Check("seconds of sound", o.Audio() ? o.Audio()->duration : 0, seconds, tolerance);
+}
+
+// An export of one file that keeps the sound tracks apart: their names, and how loud each of them has to be.
+static void CheckTracks(const std::vector<std::wstring>& outs, const std::vector<std::pair<const wchar_t*, double>>& expected) {
+    if (outs.size() != 1) return Check("files", (double)outs.size(), 1, 0);
+    std::vector<std::wstring> names;
+    for (auto& st : Probe(outs[0], nullptr).streams)
+        if (st.type == "audio") names.push_back(st.title);
+    Check("sound tracks", (double)names.size(), (double)expected.size(), 0);
+    for (size_t i = 0; i < names.size() && i < expected.size(); i++) {
+        if (names[i] != expected[i].first) Check(("name \"" + U(names[i]) + "\"").c_str(), 0, 1, 0);
+        Check((U(names[i]) + ", dB").c_str(), Loudness(outs[0], (int)i), expected[i].second, 0.4);
+    }
+}
+
+// The sound of a track as it is stored: the same for a copy.
+static std::string Stored(const std::wstring& path, int track) {
+    return ff::Run(ff::Ffmpeg(), {L"-hide_banner", L"-nostdin", L"-v", L"error", L"-i", path, L"-map", L"0:a:" + std::to_wstring(track),
+                                  L"-c", L"copy", L"-f", L"md5", L"-"}, nullptr).out;
 }
 
 static int Pictures(const std::wstring& path) {
@@ -233,8 +260,72 @@ static void RecorderClip(const EditSettings& base) {
         CheckSound(ExportCase("recorder clip from mkv", mkv.media, mkv.keyframes, discord, {Segment{0, 6}}), -18.2, 6);
     }
 
-    clip.media.Keep(4, false);
-    CheckSound(ExportCase("recorder clip without one program", clip.media, clip.keyframes, discord, {Segment{0, 6}}), -20, 6);
+    // A mix that no longer fits is made anew: without a program, and with one that is 10 dB louder. Tones of 0.1 are -23 dB
+    // each, this one -13 dB. The tracks that stay as they were are copied.
+    const Clip asRecorded = clip;
+    const std::vector<Segment> whole = {Segment{0, 6}}, parts = {Segment{0, 2}, Segment{3, 5}};
+    s.format = L"same";
+    clip.media.streams[4].keep = false;
+    CheckSound(ExportCase("without one program", clip.media, clip.keyframes, discord, whole), -20, 6);
+    CheckTracks(ExportCase("without one program, tracks kept apart", clip.media, clip.keyframes, s, whole),
+                {{L"Everything", -20}, {L"Microphone", -23}, {L"All programs", -23}, {L"portal2", -23}});
+    clip.media.streams[4].keep = true;
+    clip.media.streams[4].volume = 2;
+    CheckSound(ExportCase("one program louder", clip.media, clip.keyframes, discord, whole), -12.2, 6);
+    for (bool merge : {false, true}) {
+        s.merge = discord.merge = merge;
+        auto outs = ExportCase("one program louder, tracks kept apart", clip.media, clip.keyframes, s, merge ? parts : whole);
+        CheckTracks(outs, {{L"Everything", -12.2}, {L"Microphone", -23}, {L"All programs", -12.6}, {L"Discord", -13}, {L"portal2", -23}});
+        auto plain = ExportCase("... as it was recorded", asRecorded.media, clip.keyframes, s, merge ? parts : whole);
+        if (outs.size() == 1 && plain.size() == 1) {
+            Check("copied track", Stored(outs[0], 4) == Stored(plain[0], 4), 1, 0);
+            Check("mixed track", Stored(outs[0], 0) == Stored(plain[0], 0), 0, 0);
+            Check("pictures", Pictures(outs[0]), Pictures(plain[0]), 0);
+        }
+    }
+    CheckSound(ExportCase("one program louder, merged", clip.media, clip.keyframes, discord, parts), -12.2, 4, 0.15);
+    s.merge = false;
+    s.format = L"mp3";
+    CheckSound(ExportCase("one program louder, into mp3", clip.media, clip.keyframes, s, whole), -12.2, 6);
+    s.format = L"mkv";
+    clip.media.streams[4].volume = 0;
+    CheckTracks(ExportCase("one program silent, as mkv", clip.media, clip.keyframes, s, whole),
+                {{L"Everything", -20}, {L"Microphone", -23}, {L"All programs", -23}, {L"Discord", -91}, {L"portal2", -23}});
+
+    // Two tones that would reach 6 dB together: the limiter holds them down.
+    Clip loud = MakeClip(L"loud", {{L"Everything", L"0.64*sin(600*PI*t)", 6}, {L"Discord", L"0.32*sin(600*PI*t)", 6},
+                                   {L"portal2", L"0.32*sin(600*PI*t)", 6}});
+    for (int i : {2, 3}) loud.media.streams[i].volume = 2;
+    for (bool merge : {false, true}) {
+        discord.merge = merge;
+        auto outs = ExportCase("louder than a file can hold", loud.media, loud.keyframes, discord, merge ? parts : whole);
+        if (outs.size() == 1) Check("peak", Peak(outs[0]), 0, 0.5);
+        else Check("files", (double)outs.size(), 1, 0);
+    }
+
+    // A track that the cut doesn't have leaves the names of the others right.
+    Clip late = MakeClip(L"late game", {{L"Everything", L"0.1*sin(600*PI*t)+gt(t,4)*0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)", 6},
+                                        {L"All programs", L"0.1*sin(600*PI*t)+gt(t,4)*0.1*sin(1400*PI*t)+0.1*sin(3000*PI*t)", 6},
+                                        {L"Browser", L"0.1*sin(600*PI*t)", 6},
+                                        {L"portal2", L"0.1*sin(1400*PI*t)", 2, 4},
+                                        {L"Discord", L"0.1*sin(3000*PI*t)", 6}});
+    late.media.streams[5].volume = 2;
+    s.format = L"same";
+    CheckTracks(ExportCase("a program that the part lacks", late.media, late.keyframes, s, {Segment{0, 3}}),
+                {{L"Everything", -12.6}, {L"All programs", -12.6}, {L"Browser", -23}, {L"Discord", -13}});
+}
+
+// The only sound track of any other video can be louder or quieter too.
+static void OneTrack(const EditSettings& base) {
+    Clip clip = MakeClip(L"one", {{L"", L"0.1*sin(600*PI*t)", 6}});
+    clip.media.streams[1].volume = 0.5;
+    EditSettings s = base;
+    CheckSound(ExportCase("the only track, quieter", clip.media, clip.keyframes, s, {Segment{0, 6}}), -33, 6);
+    s.cutMode = L"smart";
+    CheckSound(ExportCase("the only track, smart cut", clip.media, clip.keyframes, s, {Segment{0.5, 3.5}}), -33, 3);
+    s.discordReady = s.mixAudio = true;
+    s.discordSizeMB = 1;
+    CheckSound(ExportCase("the only track, for Discord", clip.media, clip.keyframes, s, {Segment{0, 6}}), -33, 6);
 }
 
 // Two recorded tracks that end up in one: in files that hold a single track (whatever Discord-ready says), and when the
@@ -615,7 +706,7 @@ static void Encoders() {
     printf("NVENC second check: %.3f ms (cached)\n", (Now() - t0) * 1000);
 }
 
-// Without an argument all groups run one after the other. With the name of one (modes, tracks, times, speeds, tools, big)
+// Without an argument all groups run one after the other. With the name of one (modes, volumes, tracks, times, ...)
 // only that one, in a folder of its own, so that several can run at the same time.
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
@@ -642,7 +733,8 @@ int main(int argc, char** argv) {
             printf("\n");
             CutModes(base, small.media, small.keyframes);
         }},
-        {"tracks", [&] { RecorderClip(base); TwoTracks(base); }},
+        {"volumes", [&] { RecorderClip(base); OneTrack(base); }},
+        {"tracks", [&] { TwoTracks(base); }},
         {"times", [&] { TracksInTime(base); MergedPieces(base); }},
         {"speeds", [&] { SpeedsAndFormats(base); }},
         {"tools", [&] { ToolsForFiles(Probe(kSmall, nullptr)); }},

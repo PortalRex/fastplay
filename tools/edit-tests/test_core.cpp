@@ -153,10 +153,11 @@ static void TestUtil() {
     StreamInfo v;
     v.type = "video"; v.width = 1920; v.height = 1080; v.fps = 30000.0 / 1001; v.pixFmt = "yuv420p"; v.bitRate = 6000123;
     v.rotation = 90; v.title = L"Cam";
-    CHECK(v.Details() == L"\"Cam\" 1920x1080 29.97fps yuv420p 6000kb/s rot 90\u00B0", "Details %s", U(v.Details()).c_str());
+    v.codec = "h264";
+    CHECK(v.Details() == L"h264 \u00B7 1920x1080 \u00B7 29.97 fps \u00B7 rotated 90\u00B0 \u00B7 6000 kb/s", "Details %s", U(v.Details()).c_str());
     StreamInfo a;
-    a.type = "audio"; a.sampleRate = 48000; a.channels = 2;
-    CHECK(a.Details() == L"48000Hz 2ch", "Details audio");
+    a.type = "audio"; a.codec = "aac"; a.sampleRate = 48000; a.channels = 2; a.language = L"eng";
+    CHECK(a.Details() == L"eng \u00B7 aac \u00B7 48 kHz \u00B7 stereo", "Details audio %s", U(a.Details()).c_str());
 
     // EditSettings through an ini file.
     EditSettings s;
@@ -667,10 +668,24 @@ static void TestSegio() {
     SetEnvironmentVariableW(L"FASTCUT_HOME", nullptr);
 }
 
-// Audio tracks that hold other ones (Monitor Recorder's clips): their names, the ticks, and what has to be added up.
+// "4 5@0.5" for these two tracks, the second one at half its volume.
+static std::string Text(const std::vector<SoundPart>& parts) {
+    std::string r;
+    for (const auto& p : parts) r += (r.empty() ? "" : " ") + std::to_string(p.stream) + (p.volume == 1 ? "" : "@" + U(Num(p.volume)));
+    return r;
+}
+
+// "1=4 5@0.5, 2, 4" for a first track that is mixed anew from those two, and two that stay as they were recorded.
+static std::string Text(const std::vector<SoundTrack>& tracks) {
+    std::string r;
+    for (const auto& t : tracks)
+        r += (r.empty() ? "" : ", ") + std::to_string(t.stream) + (t.IsAsRecorded() ? "" : "=" + Text(t.parts));
+    return r;
+}
+
+// Audio tracks that hold other ones (Monitor Recorder's clips): their names, and what the ticks and volumes make of them.
 static void TestTracks() {
     printf("\n== tracks ==\n");
-    using Numbers = std::vector<int>;
     for (const wchar_t* handler : {L"SoundHandler", L"SoundHandle", L"Mainconcept MP4 Sound Media Handler", L"Core Media Audio", L""})
         CHECK(TrackTitle(L"", handler).empty(), "%s says nothing", U(handler).c_str());
     CHECK(TrackTitle(L"", L"Discord") == L"Discord", "a handler name that says something");
@@ -687,38 +702,39 @@ static void TestTracks() {
         }
         return m;
     };
-    auto kept = [](const MediaInfo& m) {
-        Numbers r;
-        for (const auto& s : m.streams)
-            if (s.keep) r.push_back(s.index);
-        return r;
+    // What is heard, and the tracks of an export that keeps them apart, with these ones unticked and these volumes.
+    const MediaInfo clip = media({L"Everything", L"Microphone", L"Second microphone", L"All programs", L"Discord", L"portal2"});
+    auto expect = [](MediaInfo m, std::initializer_list<int> off, std::initializer_list<SoundPart> volumes, const char* heard,
+                     const char* tracks) {
+        for (int i : off) m.streams[i].keep = false;
+        for (const SoundPart& p : volumes) m.streams[p.stream].volume = p.volume;
+        const std::string h = Text(m.Heard()), t = Text(m.SoundTracks());
+        CHECK(h == heard && t == tracks, "heard \"%s\", tracks \"%s\"", h.c_str(), t.c_str());
+        if (h != heard || t != tracks) printf("      expected \"%s\" and \"%s\"\n", heard, tracks);
     };
-    const Numbers all = {0, 1, 2, 3, 4, 5};
-    MediaInfo m = media({L"Everything", L"Microphone", L"All programs", L"Discord", L"portal2"});
-    CHECK(m.EachSoundOnce(all) == Numbers({0, 1}), "everything kept: only the ready mix is needed");
-    m.Keep(4, false);
-    CHECK(kept(m) == Numbers({0, 2, 5}), "without Discord both mixes go too");
-    CHECK(m.EachSoundOnce(kept(m)) == kept(m), "what is left is added up");
-    m.Keep(4, true);
-    CHECK(kept(m) == all, "with Discord again the mixes are back");
-    m.Keep(2, false);
-    CHECK(kept(m) == Numbers({0, 3, 4, 5}), "the microphone is only in the first mix");
-    CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 3}), "the mix of the programs is enough then");
-    m.Keep(1, true);
-    CHECK(kept(m) == Numbers({0, 1, 3, 4, 5}), "ticking a mix ticks only the mix");
-    CHECK(m.EachSoundOnce(kept(m)) == Numbers({0, 1}), "and it is enough then");
-    m.Keep(1, false);
-    CHECK(kept(m) == Numbers({0, 3, 4, 5}), "unticking a mix leaves the tracks in it");
-    m.Keep(0, false);
-    CHECK(kept(m) == Numbers({3, 4, 5}), "the picture has nothing to do with it");
-    for (int i = 0; i < 6; i++) m.streams[i].keep = i == 0;
-    m.Keep(1, true);
-    CHECK(kept(m) == Numbers({0, 1}), "the complete sound alone");
+    printf("    the recorder's clips\n");
+    expect(clip, {}, {}, "1", "1, 2, 3, 4, 5, 6");
+    expect(clip, {5}, {}, "2 6", "1=2 6, 2, 3, 4=6, 6");                        // without Discord both mixes are made anew
+    expect(clip, {}, {{5, 0.5}}, "2 5@0.5 6", "1=2 5@0.5 6, 2, 3, 4=5@0.5 6, 5=5@0.5, 6");
+    expect(clip, {}, {{2, 2}}, "2@2 4", "1=2@2 4, 2=2@2, 3, 4, 5, 6");           // the mix of the programs still fits
+    expect(clip, {2}, {}, "3 4", "1=3 4, 3, 4, 5, 6");                          // the second microphone stands in
+    expect(clip, {2, 3}, {}, "4", "1=4, 4, 5, 6");
+    expect(clip, {}, {{1, 0.5}}, "1@0.5", "1=1@0.5, 2, 3, 4, 5, 6");
+    expect(clip, {5}, {{1, 0.5}, {6, 2}}, "2@0.5 6", "1=2@0.5 6, 2, 3, 4=6@2, 6=6@2");  // a mix's volume is for all in it
+    expect(clip, {}, {{4, 0.5}}, "2 4@0.5", "1=2 4@0.5, 2, 3, 4=4@0.5, 5, 6");
+    expect(clip, {1}, {}, "2 4", "2, 3, 4, 5, 6");
+    expect(clip, {1, 4}, {}, "2 5 6", "2, 3, 5, 6");
+    expect(clip, {2, 3, 4, 5, 6}, {}, "1", "1");                                // a mix alone, as it was recorded
+    expect(clip, {4}, {}, "1", "1, 2, 3, 5, 6");                                // an unticked mix takes nothing away
+    expect(clip, {1, 2, 3, 4, 5, 6}, {}, "", "");
+    printf("    other recordings\n");
+    const MediaInfo other = media({L"", L"", L"Everything else"});
+    expect(other, {}, {}, "1 2 3", "1, 2, 3");
+    expect(other, {1}, {{3, 0.25}}, "2 3@0.25", "2, 3=3@0.25");
 
-    MediaInfo other = media({L"", L"", L"Everything else"});
-    CHECK(other.EachSoundOnce({0, 1, 2, 3}) == Numbers({0, 1, 2, 3}), "other recordings: all tracks are added up");
-    other.Keep(1, false);
-    CHECK(kept(other) == Numbers({0, 2, 3}), "other recordings: only the tick itself changes");
+    CHECK(VolumeFilter(1).empty() && VolumeFilter(0) == L"volume=0", "no filter at 100 percent, silence at 0");
+    CHECK(VolumeFilter(2) == L"volume=3.162278" && VolumeFilter(0.5) == L"volume=0.316228", "10 dB up and down: %s, %s",
+          U(VolumeFilter(2)).c_str(), U(VolumeFilter(0.5)).c_str());
 }
 
 int wmain(int argc, wchar_t** argv) {

@@ -5,9 +5,11 @@
 #include "common.h"
 #include "timeline.h"
 #include "segcards.h"
+#include "trackcards.h"
 #include "panel.h"
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -45,9 +47,11 @@ public:
     bool RunMenuId(UINT id);                         // ids from AppendMenuItems / ShowMenu
     bool RunAction(const std::wstring& id);          // scripting / tests (FastPlay's "edit <id>" command)
     std::wstring DebugState() const;                 // one line for test logs
-    void SetOption(const std::wstring& key, const std::wstring& value);  // tests: cut_mode, merge, size_mb, format
+    void SetOption(const std::wstring& key, const std::wstring& value);  // tests: cut_mode, merge, size_mb, volume...
     bool JobRunning() const { return jobRunning_; }
-    bool Keeps(int stream) const;                    // ticked in the Tracks tab (or not known yet)
+    // The audio tracks that are heard and how loud: all ticked ones together, or (not mixed) the first one of an export.
+    // Nothing while the player may choose by itself, because the Tracks tab has changed nothing or isn't filled yet.
+    std::optional<std::vector<SoundPart>> Heard(bool mixed) const;
     void JumpTo(double t) { Seek(t); }               // marker navigation (View-mode keys fall through)
     double Position() const { return Pos(); }
     void MarkersChanged();                           // App's marker list changed: redraw the timeline
@@ -81,9 +85,7 @@ private:
     void LoadWaveIfNeeded(bool force);
     void UpdateUiForMedia();
     void UpdateLoadIndicators();
-    void RebuildTrackList();
-    void ShowTicks();                                // the Tracks tab's boxes as they are in media_
-    void TracksChanged();                            // ... and everything that depends on them
+    void TracksChanged();                            // other ticks or volumes in the Tracks tab
     void RefreshFileList();
     void SetStatus(const std::wstring& text, const std::wstring& output = L"", int kind = -1);
     void RunJob(const std::wstring& name, std::function<std::pair<std::wstring, std::wstring>(ProgressFn, Cancel*)> work,
@@ -207,10 +209,10 @@ private:
     Panel menuStrip_, controlRow_, exportBar_, tabStrip_, segBar_, trackBar_, fileBar_, segSummary_;
     Timeline tl_;
     SegmentCards cards_;
-    HWND side_ = nullptr, trackList_ = nullptr, fileList_ = nullptr, rotationBox_ = nullptr;
+    TrackCards tracks_;
+    HWND side_ = nullptr, fileList_ = nullptr, rotationBox_ = nullptr;
     HWND timeBox_ = nullptr, cutStartBox_ = nullptr, cutEndBox_ = nullptr;
     int tab_ = 0;
-    bool rebuildingTracks_ = false;  // ignore the list's own check notifications while filling it
     bool splitterDrag_ = false;
     HBRUSH panelBrush_ = nullptr;
 
